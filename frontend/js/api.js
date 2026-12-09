@@ -1,16 +1,16 @@
 /**
  * BlogSpace REST API Client
- * Seamlessly interfaces frontend pages with the Node.js / Express.js backend.
+ * Interfaces frontend pages with the Node.js / Express.js + MongoDB backend.
  * Provides resilient fallbacks and transparent JWT token authorization.
  */
 
 (function () {
-  // Determine backend base URL:
-  // If running on Express port 5000, use relative '/api'.
-  // Otherwise default to 'http://localhost:5000/api' to allow Live Server (5500) and file://
-  const isLocalExpress =
-    window.location.hostname === "localhost" && window.location.port === "5000";
-  const API_BASE = isLocalExpress ? "/api" : "http://localhost:5000/api";
+  const isDevStaticServer = ["5500", "5501", "3000", "8080", "4173", "5173"].includes(
+    window.location.port
+  );
+  const isFileProtocol = window.location.protocol === "file:";
+  const API_BASE =
+    isFileProtocol || isDevStaticServer ? "http://localhost:5000/api" : "/api";
 
   const TOKEN_KEY = "blogspace_jwt_token";
 
@@ -82,11 +82,11 @@
     async checkHealth() {
       try {
         const res = await fetch(`${API_BASE}/health`, { method: "GET" });
+        const data = await res.json().catch(() => ({}));
         if (res.ok) {
-          const data = await res.json();
           return { online: true, ...data };
         }
-        return { online: false };
+        return { online: true, degraded: true, ...data };
       } catch (e) {
         return { online: false, error: e.message };
       }
@@ -180,6 +180,14 @@
         });
       },
 
+      // PUT /api/blogs/:id (Update Story)
+      async update(id, blogData) {
+        return await BlogAPI.request(`/blogs/${encodeURIComponent(id)}`, {
+          method: "PUT",
+          body: JSON.stringify(blogData)
+        });
+      },
+
       // POST /api/blogs/:id/like
       async like(id) {
         return await BlogAPI.request(`/blogs/${encodeURIComponent(id)}/like`, {
@@ -204,6 +212,5 @@
     }
   };
 
-  // Expose globally to window
   window.BlogAPI = BlogAPI;
 })();

@@ -1,13 +1,13 @@
-const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
-const db = require("../storage/db");
+const User = require("../models/User");
 const { JWT_SECRET, JWT_EXPIRES_IN } = require("../config/config");
 
 // Helper to sign JWT token
 function generateToken(user) {
+  const userId = user.id || user._id?.toString();
   return jwt.sign(
     {
-      id: user.id,
+      id: userId,
       email: user.email,
       name: user.name,
       role: user.role
@@ -17,14 +17,13 @@ function generateToken(user) {
   );
 }
 
-// Simple email format validator
 function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
 /**
  * @route   POST /api/auth/register
- * @desc    Register a new user account
+ * @desc    Register a new user account in MongoDB (password hashed via bcrypt pre-save hook)
  * @access  Public
  */
 exports.register = async (req, res, next) => {
@@ -53,16 +52,16 @@ exports.register = async (req, res, next) => {
       });
     }
 
-    if (confirmPassword && password !== confirmPassword) {
+    if (confirmPassword !== undefined && password !== confirmPassword) {
       return res.status(400).json({
         success: false,
         message: "Passwords do not match."
       });
     }
 
-    // 2. Check if user already exists
+    // 2. Check if user already exists in MongoDB
     const normalizedEmail = email.trim().toLowerCase();
-    const existingUser = db.users.findByEmail(normalizedEmail);
+    const existingUser = await User.findOne({ email: normalizedEmail });
 
     if (existingUser) {
       return res.status(409).json({
@@ -71,24 +70,21 @@ exports.register = async (req, res, next) => {
       });
     }
 
-    // 3. Hash password
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(password, salt);
-
-    // 4. Create User
-    const newUser = db.users.create({
+    // 3. Create User (password hashed securely by Mongoose pre-save hook)
+    const newUser = await User.create({
       name: name.trim(),
       email: normalizedEmail,
-      password: hashedPassword,
-      avatar: avatar?.trim() || `https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=200&q=80`,
+      password,
+      avatar:
+        avatar?.trim() ||
+        "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=200&q=80",
       role: role?.trim() || "Software Engineer",
       bio: bio?.trim() || "Writing technical deep-dives on BlogSpace."
     });
 
-    // 5. Generate token
-    const token = generateToken(newUser);
-
-    const { password: _, ...sanitizedUser } = newUser;
+    // 4. Generate signed JWT
+    const sanitizedUser = newUser.toJSON();
+    const token = generateToken(sanitizedUser);
 
     return res.status(201).json({
       success: true,
@@ -103,14 +99,13 @@ exports.register = async (req, res, next) => {
 
 /**
  * @route   POST /api/auth/login
- * @desc    Authenticate user & return token
+ * @desc    Authenticate user against MongoDB & return JWT token
  * @access  Public
  */
 exports.login = async (req, res, next) => {
   try {
     const { email, password } = req.body;
 
-    // 1. Validation
     if (!email || !password) {
       return res.status(400).json({
         success: false,
@@ -118,9 +113,9 @@ exports.login = async (req, res, next) => {
       });
     }
 
-    // 2. Find user
+    // Explicitly include password field (select: false by default)
     const normalizedEmail = email.trim().toLowerCase();
-    const user = db.users.findByEmail(normalizedEmail);
+    const user = await User.findOne({ email: normalizedEmail }).select("+password");
 
     if (!user) {
       return res.status(401).json({
@@ -129,15 +124,7 @@ exports.login = async (req, res, next) => {
       });
     }
 
-    // 3. Verify password
-    let isMatch = false;
-    // Check bcrypt hash
-    if (user.password && user.password.startsWith("$2")) {
-      isMatch = await bcrypt.compare(password, user.password);
-    } else {
-      // Direct string comparison fallback for legacy seed
-      isMatch = user.password === password;
-    }
+    const isMatch = await user.comparePassword(password);
 
     if (!isMatch) {
       return res.status(401).json({
@@ -146,14 +133,12 @@ exports.login = async (req, res, next) => {
       });
     }
 
-    // 4. Generate token
-    const token = generateToken(user);
-
-    const { password: _, ...sanitizedUser } = user;
+    const sanitizedUser = user.toJSON();
+    const token = generateToken(sanitizedUser);
 
     return res.status(200).json({
       success: true,
-      message: `Welcome back, ${user.name}!`,
+      message: `Welcome back, ${sanitizedUser.name}!`,
       token,
       user: sanitizedUser
     });
@@ -164,7 +149,7 @@ exports.login = async (req, res, next) => {
 
 /**
  * @route   GET /api/auth/me
- * @desc    Get currently logged-in user profile
+ * @desc    Get currently logged-in user profile from MongoDB
  * @access  Private
  */
 exports.getMe = async (req, res, next) => {

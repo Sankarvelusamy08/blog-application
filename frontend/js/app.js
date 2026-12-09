@@ -5,16 +5,11 @@
  */
 
 // ==========================================
-// 1. Initial High-Quality Seed Data
+// 1. Demo Credentials & Offline Fallback Seed
 // ==========================================
-const DEFAULT_USER = {
-  id: "user-1",
-  name: "Sankar Velusamy",
+const DEMO_CREDENTIALS = {
   email: "sankar@blogspace.dev",
-  password: "password123",
-  avatar: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80",
-  role: "Principal Frontend Architect",
-  bio: "Specializing in high-throughput distributed frontend systems, design tokens, and web performance."
+  password: "password123"
 };
 
 const INITIAL_POSTS = [
@@ -219,8 +214,14 @@ Document architectural decisions with lightweight ADRs (Architecture Decision Re
 ];
 
 // ==========================================
-// 2. LocalStorage Store
+// 2. Client State & Offline Cache Store
 // ==========================================
+function sanitizeUserForStorage(user) {
+  if (!user || typeof user !== "object") return null;
+  const { password: _removed, ...safeUser } = user;
+  return safeUser;
+}
+
 const Storage = {
   getPosts: () => {
     const raw = localStorage.getItem("blogspace_posts_v2");
@@ -241,45 +242,25 @@ const Storage = {
 
   getUser: () => {
     const raw = localStorage.getItem("blogspace_currentUser_v2");
-    if (!raw) {
-      localStorage.setItem("blogspace_currentUser_v2", JSON.stringify(DEFAULT_USER));
-      return DEFAULT_USER;
-    }
+    if (!raw) return null;
     try {
-      const parsed = JSON.parse(raw);
-      if (parsed.name === "Alex Morgan" || parsed.email === "alex@blogspace.dev") {
-        parsed.name = "Sankar Velusamy";
-        parsed.email = "sankar@blogspace.dev";
-        localStorage.setItem("blogspace_currentUser_v2", JSON.stringify(parsed));
-      }
+      const parsed = sanitizeUserForStorage(JSON.parse(raw));
+      if (!parsed || !parsed.email) return null;
       return parsed;
     } catch (e) {
-      return DEFAULT_USER;
+      return null;
     }
   },
 
   setUser: (user) => {
     if (user) {
-      localStorage.setItem("blogspace_currentUser_v2", JSON.stringify(user));
+      localStorage.setItem(
+        "blogspace_currentUser_v2",
+        JSON.stringify(sanitizeUserForStorage(user))
+      );
     } else {
       localStorage.removeItem("blogspace_currentUser_v2");
     }
-  },
-
-  getUsersList: () => {
-    const raw = localStorage.getItem("blogspace_all_users_v2");
-    if (!raw) {
-      const list = [DEFAULT_USER];
-      localStorage.setItem("blogspace_all_users_v2", JSON.stringify(list));
-      return list;
-    }
-    return JSON.parse(raw);
-  },
-
-  saveUserToRegistry: (user) => {
-    const users = Storage.getUsersList();
-    users.push(user);
-    localStorage.setItem("blogspace_all_users_v2", JSON.stringify(users));
   }
 };
 
@@ -384,6 +365,87 @@ function setupGlobalEnhancements() {
   });
 }
 
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function sanitizeUrl(url, fallback = "") {
+  const value = String(url || "").trim();
+  if (/^https?:\/\//i.test(value)) return value;
+  return fallback;
+}
+
+function formatInlineMarkdown(text) {
+  let out = escapeHtml(text);
+  // Inline code
+  out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
+  // Bold
+  out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  // Italic
+  out = out.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  // Safe links [label](https://...)
+  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label, href) => {
+    return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  });
+  return out;
+}
+
+function renderMarkdown(rawBody) {
+  if (!rawBody) return "";
+  const blocks = String(rawBody).split(/\n{2,}/);
+
+  return blocks
+    .map((block) => {
+      const trimmed = block.trim();
+      if (!trimmed) return "";
+
+      if (trimmed.startsWith("```")) {
+        const code = trimmed.replace(/^```[a-zA-Z0-9_-]*\n?/, "").replace(/```$/, "").trim();
+        return `<pre style="background: var(--bg-surface); padding: 1.5rem; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); overflow-x: auto; margin: 2rem 0; font-family: var(--font-mono); font-size: 0.95rem; line-height: 1.6;"><code>${escapeHtml(code)}</code></pre>`;
+      }
+
+      if (trimmed.startsWith("## ")) {
+        return `<h2>${formatInlineMarkdown(trimmed.slice(3))}</h2>`;
+      }
+
+      if (trimmed.startsWith("### ")) {
+        return `<h3>${formatInlineMarkdown(trimmed.slice(4))}</h3>`;
+      }
+
+      if (trimmed.startsWith("> ")) {
+        const quoteText = trimmed
+          .split("\n")
+          .map((line) => line.replace(/^>\s?/, ""))
+          .join(" ");
+        return `<blockquote>${formatInlineMarkdown(quoteText)}</blockquote>`;
+      }
+
+      const lines = trimmed.split("\n");
+      if (lines.every((l) => /^[-*]\s+/.test(l.trim()))) {
+        const items = lines
+          .map((l) => `<li>${formatInlineMarkdown(l.trim().replace(/^[-*]\s+/, ""))}</li>`)
+          .join("");
+        return `<ul>${items}</ul>`;
+      }
+
+      if (lines.every((l) => /^\d+\.\s+/.test(l.trim()))) {
+        const items = lines
+          .map((l) => `<li>${formatInlineMarkdown(l.trim().replace(/^\d+\.\s+/, ""))}</li>`)
+          .join("");
+        return `<ol>${items}</ol>`;
+      }
+
+      // Handle paragraph followed by list or mixed lines gracefully
+      return `<p>${lines.map((l) => formatInlineMarkdown(l)).join("<br />")}</p>`;
+    })
+    .join("");
+}
+
 // ==========================================
 // 6. Navigation Bar & User Dropdown
 // ==========================================
@@ -397,18 +459,23 @@ function setupNavbar() {
     const pill = document.createElement("div");
     pill.id = "apiStatusPill";
     pill.className = "api-status-pill";
-    pill.innerHTML = `<span class="pulse-dot"></span><span>API Connecting...</span>`;
+    pill.innerHTML = `<span class="pulse-dot"></span><span>Connecting DB...</span>`;
     navActions.insertBefore(pill, navActions.firstChild);
 
     if (window.BlogAPI) {
       BlogAPI.checkHealth().then((health) => {
-        if (health.online) {
+        if (health.online && !health.degraded && health.database?.connected) {
+          const isMem = health.database?.mode === "mongodb-memory";
           pill.className = "api-status-pill";
-          pill.innerHTML = `<span class="pulse-dot"></span><span>API: Node.js (Port 5000)</span>`;
-          pill.title = "Connected to Node.js / Express.js REST API";
+          pill.innerHTML = `<span class="pulse-dot"></span><span>${isMem ? "DB: MongoDB (Dev)" : "DB: MongoDB Live"}</span>`;
+          pill.title = `Connected to MongoDB (${health.database?.database || "blogspace"})`;
+        } else if (health.online) {
+          pill.className = "api-status-pill offline";
+          pill.innerHTML = `<span class="pulse-dot"></span><span>DB: Disconnected</span>`;
+          pill.title = "Server online but database connection is degraded.";
         } else {
           pill.className = "api-status-pill offline";
-          pill.innerHTML = `<span class="pulse-dot"></span><span>API: Local Mode</span>`;
+          pill.innerHTML = `<span class="pulse-dot"></span><span>API: Offline</span>`;
           pill.title = "Backend server offline. Run 'npm start' on port 5000.";
         }
       });
@@ -489,46 +556,115 @@ function setupNavbar() {
 // 7. Home Page Controller (index.html)
 // ==========================================
 function initHomePage() {
-  let posts = Storage.getPosts();
+  let posts = [];
   let currentCategory = "All";
   let searchKeyword = "";
 
   const featuredCardWrap = document.getElementById("featuredPostContainer");
+  const heroSpotlightCard = document.getElementById("heroSpotlightCard");
   const postsGrid = document.getElementById("postsGrid");
   const categoryPillsContainer = document.getElementById("categoryFilters");
   const searchInput = document.getElementById("homeSearchInput");
+  const searchSubmitBtn = document.getElementById("searchSubmitBtn");
 
-  // Fetch live articles from REST API
+  if (postsGrid) {
+    postsGrid.innerHTML = `
+      <div class="empty-state" style="grid-column: 1 / -1; padding: 3rem 1rem;">
+        <p style="color: var(--text-dim);">Loading stories from database...</p>
+      </div>
+    `;
+  }
+
+  function renderHeroSpotlight(allPosts) {
+    if (!heroSpotlightCard || !allPosts || allPosts.length === 0) return;
+    const spotlight = allPosts.find((p) => p.featured) || allPosts[0];
+    const postKey = encodeURIComponent(spotlight.id || spotlight.slug);
+    const coverImg = sanitizeUrl(
+      spotlight.coverImage,
+      "https://images.unsplash.com/photo-1507238691740-187a5b1d37b8?auto=format&fit=crop&w=1200&q=80"
+    );
+    const avatarImg = sanitizeUrl(
+      spotlight.author?.avatar,
+      "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80"
+    );
+
+    heroSpotlightCard.innerHTML = `
+      <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 1rem;">
+        <span class="badge badge-pink">🔥 Top Spotlight</span>
+        <span style="font-size: 0.8rem; color: var(--text-dim);">Editor's Choice</span>
+      </div>
+      <img src="${escapeHtml(coverImg)}" alt="${escapeHtml(spotlight.title)}" class="hero-widget-img" />
+      <h3 style="font-size: 1.25rem; line-height: 1.35; margin-bottom: 0.75rem;">
+        <a href="post.html?id=${postKey}">${escapeHtml(spotlight.title)}</a>
+      </h3>
+      <p style="color: var(--text-muted); font-size: 0.875rem; line-height: 1.6; margin-bottom: 1.25rem;">
+        ${escapeHtml(spotlight.excerpt)}
+      </p>
+      <div style="display: flex; align-items: center; justify-content: space-between; padding-top: 1rem; border-top: 1px solid var(--border-subtle);">
+        <div class="author-block">
+          <img src="${escapeHtml(avatarImg)}" alt="${escapeHtml(spotlight.author?.name || "Author")}" class="avatar-img" style="width: 28px; height: 28px;" />
+          <span style="font-size: 0.85rem; font-weight: 600;">${escapeHtml(spotlight.author?.name || "BlogSpace Writer")}</span>
+        </div>
+        <a href="post.html?id=${postKey}" class="btn btn-primary btn-sm">Read Story →</a>
+      </div>
+    `;
+  }
+
+  // Fetch live articles from MongoDB via REST API
   if (window.BlogAPI) {
-    BlogAPI.blogs.getAll().then((res) => {
-      if (res.success && Array.isArray(res.data) && res.data.length > 0) {
-        posts = res.data;
-        Storage.savePosts(posts);
+    BlogAPI.blogs
+      .getAll()
+      .then((res) => {
+        if (res.success && Array.isArray(res.data)) {
+          posts = res.data;
+          Storage.savePosts(posts);
+          renderHeroSpotlight(posts);
+          filterAndRender();
+        } else if (res.offline) {
+          posts = Storage.getPosts();
+          renderHeroSpotlight(posts);
+          filterAndRender();
+        } else {
+          showToast(res.message || "Failed to load blogs from database", "error");
+          posts = [];
+          filterAndRender();
+        }
+      })
+      .catch(() => {
+        posts = Storage.getPosts();
+        renderHeroSpotlight(posts);
         filterAndRender();
-      }
-    }).catch(() => {});
+      });
+  } else {
+    posts = Storage.getPosts();
+    renderHeroSpotlight(posts);
+    filterAndRender();
   }
 
   // Render Category Filter buttons
   const categories = ["All", "Web Dev", "Design", "AI & ML", "Technology", "Productivity"];
   if (categoryPillsContainer) {
-    categoryPillsContainer.innerHTML = categories.map(cat => `
-      <button class="category-btn ${cat === currentCategory ? 'active' : ''}" data-cat="${cat}">
-        ${cat}
+    categoryPillsContainer.innerHTML = categories
+      .map(
+        (cat) => `
+      <button class="category-btn ${cat === currentCategory ? "active" : ""}" data-cat="${escapeHtml(cat)}">
+        ${escapeHtml(cat)}
       </button>
-    `).join("");
+    `
+      )
+      .join("");
 
     categoryPillsContainer.addEventListener("click", (e) => {
       const btn = e.target.closest(".category-btn");
       if (!btn) return;
-      document.querySelectorAll(".category-btn").forEach(b => b.classList.remove("active"));
+      document.querySelectorAll(".category-btn").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       currentCategory = btn.getAttribute("data-cat");
       filterAndRender();
     });
   }
 
-  // Search Input listener
+  // Search Input & Button listeners
   if (searchInput) {
     searchInput.addEventListener("input", (e) => {
       searchKeyword = e.target.value.toLowerCase().trim();
@@ -536,46 +672,70 @@ function initHomePage() {
     });
   }
 
+  if (searchSubmitBtn && searchInput) {
+    searchSubmitBtn.addEventListener("click", () => {
+      searchKeyword = searchInput.value.toLowerCase().trim();
+      filterAndRender();
+      if (postsGrid) {
+        postsGrid.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    });
+  }
+
   function filterAndRender() {
-    let filtered = posts.filter(p => {
-      const matchCat = currentCategory === "All" || p.category.toLowerCase() === currentCategory.toLowerCase();
-      const matchSearch = !searchKeyword || 
-        p.title.toLowerCase().includes(searchKeyword) ||
-        p.excerpt.toLowerCase().includes(searchKeyword) ||
-        p.tags.some(t => t.toLowerCase().includes(searchKeyword));
+    const filtered = posts.filter((p) => {
+      const matchCat =
+        currentCategory === "All" ||
+        (p.category || "").toLowerCase() === currentCategory.toLowerCase();
+      const matchSearch =
+        !searchKeyword ||
+        (p.title || "").toLowerCase().includes(searchKeyword) ||
+        (p.excerpt || "").toLowerCase().includes(searchKeyword) ||
+        (p.author?.name || "").toLowerCase().includes(searchKeyword) ||
+        (Array.isArray(p.tags) && p.tags.some((t) => t.toLowerCase().includes(searchKeyword)));
       return matchCat && matchSearch;
     });
 
     // Render Editorial Featured Post (when on All and not searching)
     if (featuredCardWrap) {
-      const featured = posts.find(p => p.featured) || posts[0];
+      const featured = posts.find((p) => p.featured) || posts[0];
       if (featured && currentCategory === "All" && !searchKeyword) {
+        const featuredKey = encodeURIComponent(featured.id || featured.slug);
+        const coverImg = sanitizeUrl(
+          featured.coverImage,
+          "https://images.unsplash.com/photo-1507238691740-187a5b1d37b8?auto=format&fit=crop&w=1200&q=80"
+        );
+        const avatarImg = sanitizeUrl(
+          featured.author?.avatar,
+          "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80"
+        );
+
         featuredCardWrap.style.display = "block";
         featuredCardWrap.innerHTML = `
           <div class="featured-card">
             <div class="featured-img-wrap">
-              <img src="${featured.coverImage}" alt="${featured.title}" class="featured-img" loading="lazy" />
+              <img src="${escapeHtml(coverImg)}" alt="${escapeHtml(featured.title)}" class="featured-img" loading="lazy" />
             </div>
             <div class="featured-content">
               <div class="card-meta">
-                <span class="badge badge-pink">${featured.category}</span>
-                <span style="font-size: 0.85rem; color: var(--text-dim);">${featured.readTime}</span>
+                <span class="badge badge-pink">${escapeHtml(featured.category)}</span>
+                <span style="font-size: 0.85rem; color: var(--text-dim);">${escapeHtml(featured.readTime)}</span>
               </div>
               <h2 class="featured-card-title">
-                <a href="post.html?id=${featured.id}">${featured.title}</a>
+                <a href="post.html?id=${featuredKey}">${escapeHtml(featured.title)}</a>
               </h2>
-              <p class="featured-card-excerpt">${featured.excerpt}</p>
+              <p class="featured-card-excerpt">${escapeHtml(featured.excerpt)}</p>
               
               <div style="display: flex; align-items: center; justify-content: space-between; margin-top: auto; padding-top: 1.5rem; border-top: 1px solid var(--border-subtle);">
                 <div class="author-block">
-                  <img src="${featured.author.avatar}" alt="${featured.author.name}" class="avatar-img" />
+                  <img src="${escapeHtml(avatarImg)}" alt="${escapeHtml(featured.author?.name || "Author")}" class="avatar-img" />
                   <div class="author-info">
-                    <h5>${featured.author.name}</h5>
-                    <p>${featured.publishedAt} · ${featured.author.role}</p>
+                    <h5>${escapeHtml(featured.author?.name || "BlogSpace Writer")}</h5>
+                    <p>${escapeHtml(featured.publishedAt)} · ${escapeHtml(featured.author?.role || "Author")}</p>
                   </div>
                 </div>
 
-                <a href="post.html?id=${featured.id}" class="btn btn-primary btn-sm" style="gap: 0.4rem;">
+                <a href="post.html?id=${featuredKey}" class="btn btn-primary btn-sm" style="gap: 0.4rem;">
                   <span>Read Story</span>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="9 18 15 12 9 6"></polyline></svg>
                 </a>
@@ -601,68 +761,95 @@ function initHomePage() {
         return;
       }
 
-      postsGrid.innerHTML = filtered.map(post => `
-        <article class="blog-card" id="card-${post.id}">
+      postsGrid.innerHTML = filtered
+        .map((post) => {
+          const postKey = encodeURIComponent(post.id || post.slug);
+          const coverImg = sanitizeUrl(
+            post.coverImage,
+            "https://images.unsplash.com/photo-1555066931-4365d14bab8c?auto=format&fit=crop&w=1200&q=80"
+          );
+          const avatarImg = sanitizeUrl(
+            post.author?.avatar,
+            "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80"
+          );
+
+          return `
+        <article class="blog-card" id="card-${escapeHtml(post.id)}">
           <div class="card-img-wrapper">
-            <a href="post.html?id=${post.id}">
-              <img src="${post.coverImage}" alt="${post.title}" class="card-img" loading="lazy" />
+            <a href="post.html?id=${postKey}">
+              <img src="${escapeHtml(coverImg)}" alt="${escapeHtml(post.title)}" class="card-img" loading="lazy" />
             </a>
             <div class="card-badge-overlay">
-              <span class="badge badge-cyan">${post.category}</span>
+              <span class="badge badge-cyan">${escapeHtml(post.category)}</span>
             </div>
           </div>
           <div class="card-body">
             <div class="card-info-meta">
-              <span>${post.publishedAt}</span>
+              <span>${escapeHtml(post.publishedAt)}</span>
               <span>•</span>
-              <span>${post.readTime}</span>
+              <span>${escapeHtml(post.readTime)}</span>
             </div>
             <h3 class="blog-card-title">
-              <a href="post.html?id=${post.id}">${post.title}</a>
+              <a href="post.html?id=${postKey}">${escapeHtml(post.title)}</a>
             </h3>
-            <p class="blog-card-excerpt">${post.excerpt}</p>
+            <p class="blog-card-excerpt">${escapeHtml(post.excerpt)}</p>
             <div class="card-footer">
               <div class="author-block">
-                <img src="${post.author.avatar}" alt="${post.author.name}" class="avatar-img" style="width: 30px; height: 30px;" />
-                <span style="font-size: 0.85rem; font-weight: 600;">${post.author.name}</span>
+                <img src="${escapeHtml(avatarImg)}" alt="${escapeHtml(post.author?.name || "Author")}" class="avatar-img" style="width: 30px; height: 30px;" />
+                <span style="font-size: 0.85rem; font-weight: 600;">${escapeHtml(post.author?.name || "BlogSpace Writer")}</span>
               </div>
               <div class="card-actions-row">
-                <button class="like-btn" data-id="${post.id}" onclick="handleLikeClick('${post.id}')" title="Endorse article">
+                <button class="like-btn" data-id="${escapeHtml(post.id)}" onclick="handleLikeClick('${escapeHtml(post.id)}')" title="Endorse article">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path></svg>
-                  <span class="like-count" id="like-${post.id}">${post.likes || 0}</span>
+                  <span class="like-count" id="like-${escapeHtml(post.id)}">${post.likes || 0}</span>
                 </button>
               </div>
             </div>
           </div>
         </article>
-      `).join("");
+      `;
+        })
+        .join("");
     }
   }
-
-  filterAndRender();
 }
 
 // Global Like Handler
-window.handleLikeClick = async function(postId) {
+window.handleLikeClick = async function (postId) {
+  const likeCountEl = document.getElementById(`like-${postId}`);
   const posts = Storage.getPosts();
-  const post = posts.find(p => p.id === postId);
-  if (!post) return;
+  const post = posts.find((p) => p.id === postId);
 
+  if (window.BlogAPI) {
+    try {
+      const res = await BlogAPI.blogs.like(postId);
+      if (res.success && typeof res.likes === "number") {
+        if (post) {
+          post.likes = res.likes;
+          Storage.savePosts(posts);
+        }
+        if (likeCountEl) {
+          likeCountEl.textContent = res.likes;
+          likeCountEl.parentElement.classList.add("liked");
+        }
+        showToast("Endorsed story!", "success");
+        return;
+      }
+      if (!res.offline) {
+        showToast(res.message || "Could not endorse story.", "error");
+        return;
+      }
+    } catch (_e) {}
+  }
+
+  if (!post) return;
   post.likes = (post.likes || 0) + 1;
   Storage.savePosts(posts);
-
-  const likeCountEl = document.getElementById(`like-${postId}`);
   if (likeCountEl) {
     likeCountEl.textContent = post.likes;
     likeCountEl.parentElement.classList.add("liked");
   }
   showToast("Endorsed story!", "success");
-
-  if (window.BlogAPI) {
-    try {
-      await BlogAPI.blogs.like(postId);
-    } catch (e) {}
-  }
 };
 
 // ==========================================
@@ -681,14 +868,19 @@ function initDashboardPage() {
   }
 
   function renderMetricsAndTable(posts) {
-    const userPosts = posts.filter(p => p.author && p.author.name === user.name);
-    const displayPosts = userPosts.length > 0 ? userPosts : posts.slice(0, 5);
+    const userPosts = posts.filter(
+      (p) =>
+        (p.author?.userId && user.id && p.author.userId === user.id) ||
+        (p.author?.name && p.author.name === user.name)
+    );
 
-    // Compute metrics
-    const totalPostsCount = displayPosts.length;
-    const totalViewsCount = displayPosts.reduce((acc, curr) => acc + (curr.views || 0), 0);
-    const totalLikesCount = displayPosts.reduce((acc, curr) => acc + (curr.likes || 0), 0);
-    const totalCommentsCount = displayPosts.reduce((acc, curr) => acc + (curr.comments ? curr.comments.length : 0), 0);
+    const totalPostsCount = userPosts.length;
+    const totalViewsCount = userPosts.reduce((acc, curr) => acc + (curr.views || 0), 0);
+    const totalLikesCount = userPosts.reduce((acc, curr) => acc + (curr.likes || 0), 0);
+    const totalCommentsCount = userPosts.reduce(
+      (acc, curr) => acc + (curr.comments ? curr.comments.length : 0),
+      0
+    );
 
     const statTotalPosts = document.getElementById("statTotalPosts");
     const statTotalViews = document.getElementById("statTotalViews");
@@ -700,10 +892,9 @@ function initDashboardPage() {
     if (statTotalLikes) statTotalLikes.textContent = totalLikesCount.toLocaleString();
     if (statTotalComments) statTotalComments.textContent = totalCommentsCount;
 
-    // Render Table with Status Chips
     const tableBody = document.getElementById("dashboardPostsTableBody");
     if (tableBody) {
-      if (displayPosts.length === 0) {
+      if (userPosts.length === 0) {
         tableBody.innerHTML = `
           <tr>
             <td colspan="6" class="empty-state">
@@ -716,71 +907,91 @@ function initDashboardPage() {
         return;
       }
 
-      tableBody.innerHTML = displayPosts.map(post => `
-        <tr id="row-${post.id}">
+      tableBody.innerHTML = userPosts
+        .map((post) => {
+          const postKey = encodeURIComponent(post.id || post.slug);
+          const coverImg = sanitizeUrl(
+            post.coverImage,
+            "https://images.unsplash.com/photo-1555066931-4365d14bab8c?auto=format&fit=crop&w=1200&q=80"
+          );
+          return `
+        <tr id="row-${escapeHtml(post.id)}">
           <td>
             <div class="table-post-cell">
-              <img src="${post.coverImage}" alt="${post.title}" class="table-post-img" />
+              <img src="${escapeHtml(coverImg)}" alt="${escapeHtml(post.title)}" class="table-post-img" />
               <div>
-                <a href="post.html?id=${post.id}" class="table-post-title">${post.title}</a>
-                <span style="font-size: 0.8rem; color: var(--text-dim);">${post.category} · ${post.readTime}</span>
+                <a href="post.html?id=${postKey}" class="table-post-title">${escapeHtml(post.title)}</a>
+                <span style="font-size: 0.8rem; color: var(--text-dim);">${escapeHtml(post.category)} · ${escapeHtml(post.readTime)}</span>
               </div>
             </div>
           </td>
           <td>
-            <span class="badge badge-emerald" style="font-size: 0.7rem; padding: 0.2rem 0.6rem;">Published</span>
+            <span class="badge badge-emerald" style="font-size: 0.7rem; padding: 0.2rem 0.6rem;">${escapeHtml(post.status || "Published")}</span>
           </td>
-          <td style="color: var(--text-muted); font-size: 0.875rem;">${post.publishedAt}</td>
+          <td style="color: var(--text-muted); font-size: 0.875rem;">${escapeHtml(post.publishedAt)}</td>
           <td><strong>${(post.views || 0).toLocaleString()}</strong></td>
           <td><strong>${post.likes || 0}</strong></td>
           <td>
             <div class="action-buttons">
-              <a href="post.html?id=${post.id}" class="btn btn-secondary btn-sm" title="View Story">
+              <a href="post.html?id=${postKey}" class="btn btn-secondary btn-sm" title="View Story">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
               </a>
-              <button class="btn btn-danger btn-sm" onclick="handleDeletePost('${post.id}')" title="Delete Story">
+              <button class="btn btn-danger btn-sm" onclick="handleDeletePost('${escapeHtml(post.id)}')" title="Delete Story">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
               </button>
             </div>
           </td>
         </tr>
-      `).join("");
+      `;
+        })
+        .join("");
     }
   }
 
-  // Initial render from local cache
-  renderMetricsAndTable(Storage.getPosts());
-
-  // Live fetch from REST API
+  // Live fetch from MongoDB REST API
   if (window.BlogAPI) {
-    BlogAPI.blogs.getAll().then((res) => {
-      if (res.success && Array.isArray(res.data)) {
-        Storage.savePosts(res.data);
-        renderMetricsAndTable(res.data);
-      }
-    }).catch(() => {});
+    BlogAPI.blogs
+      .getAll()
+      .then((res) => {
+        if (res.success && Array.isArray(res.data)) {
+          Storage.savePosts(res.data);
+          renderMetricsAndTable(res.data);
+        } else if (res.offline) {
+          renderMetricsAndTable(Storage.getPosts());
+        } else {
+          showToast(res.message || "Could not fetch your stories.", "error");
+        }
+      })
+      .catch(() => {
+        renderMetricsAndTable(Storage.getPosts());
+      });
+  } else {
+    renderMetricsAndTable(Storage.getPosts());
   }
 }
 
-window.handleDeletePost = async function(postId) {
+window.handleDeletePost = async function (postId) {
   if (!confirm("Are you sure you want to delete this story?")) return;
 
   if (window.BlogAPI) {
     try {
       const res = await BlogAPI.blogs.delete(postId);
       if (res.success) {
-        showToast("Story deleted from API server", "info");
+        showToast("Story deleted from MongoDB", "info");
+      } else if (!res.offline) {
+        showToast(res.message || "Failed to delete story.", "error");
+        return;
       }
-    } catch (e) {}
+    } catch (_e) {}
   }
 
   let posts = Storage.getPosts();
-  posts = posts.filter(p => p.id !== postId);
+  posts = posts.filter((p) => p.id !== postId);
   Storage.savePosts(posts);
 
   const row = document.getElementById(`row-${postId}`);
   if (row) row.remove();
-  setTimeout(() => initDashboardPage(), 400);
+  setTimeout(() => initDashboardPage(), 300);
 };
 
 // ==========================================
@@ -845,37 +1056,29 @@ function initCreateBlogPage() {
 
       const title = document.getElementById("blogTitleInput").value || "Untitled Story";
       const rawBody = contentInput.value || "Draft content will render here in real-time...";
-      const formattedHtml = rawBody
-        .split("\n\n")
-        .map(p => {
-          if (p.startsWith("```")) {
-            const code = p.replace(/```[a-z]*/g, "").trim();
-            return `<pre style="background: var(--bg-surface); padding: 1.25rem; border-radius: var(--radius-xs); border: 1px solid var(--border-subtle); overflow-x: auto; margin: 1.5rem 0; font-family: var(--font-mono);"><code>${escapeHtml(code)}</code></pre>`;
-          }
-          if (p.startsWith("## ")) return `<h2>${p.replace("## ", "")}</h2>`;
-          if (p.startsWith("### ")) return `<h3>${p.replace("### ", "")}</h3>`;
-          if (p.startsWith("> ")) return `<blockquote>${p.replace("> ", "")}</blockquote>`;
-          return `<p>${p}</p>`;
-        })
-        .join("");
+      const formattedHtml = renderMarkdown(rawBody);
 
       livePreviewArea.innerHTML = `
-        <h1 style="font-size: 2.3rem; margin-bottom: 1.5rem; letter-spacing: -0.03em;">${title}</h1>
+        <h1 style="font-size: 2.3rem; margin-bottom: 1.5rem; letter-spacing: -0.03em;">${escapeHtml(title)}</h1>
         <div class="post-body">${formattedHtml}</div>
       `;
     });
   }
 
   // Toolbar formatting shortcuts
-  window.insertFormatting = function(prefix, suffix = "") {
+  window.insertFormatting = function (prefix, suffix = "") {
     if (!contentInput) return;
     const start = contentInput.selectionStart;
     const end = contentInput.selectionEnd;
     const selected = contentInput.value.substring(start, end);
     const replacement = prefix + (selected || "sample text") + suffix;
-    contentInput.value = contentInput.value.substring(0, start) + replacement + contentInput.value.substring(end);
+    contentInput.value =
+      contentInput.value.substring(0, start) + replacement + contentInput.value.substring(end);
     contentInput.focus();
-    contentInput.setSelectionRange(start + prefix.length, start + prefix.length + (selected ? selected.length : 11));
+    contentInput.setSelectionRange(
+      start + prefix.length,
+      start + prefix.length + (selected ? selected.length : 11)
+    );
     contentInput.dispatchEvent(new Event("input"));
   };
 
@@ -887,7 +1090,9 @@ function initCreateBlogPage() {
       const title = document.getElementById("blogTitleInput").value.trim();
       const category = document.getElementById("blogCategorySelect").value;
       const tagsRaw = document.getElementById("blogTagsInput").value;
-      const coverImage = coverUrlInput.value.trim() || "https://images.unsplash.com/photo-1555066931-4365d14bab8c?auto=format&fit=crop&w=1200&q=80";
+      const coverImage =
+        coverUrlInput.value.trim() ||
+        "https://images.unsplash.com/photo-1555066931-4365d14bab8c?auto=format&fit=crop&w=1200&q=80";
       const content = contentInput.value.trim();
 
       if (!title || !content) {
@@ -895,14 +1100,19 @@ function initCreateBlogPage() {
         return;
       }
 
-      const tags = tagsRaw ? tagsRaw.split(",").map(t => t.trim().replace(/^#/, "")) : [category];
+      const tags = tagsRaw
+        ? tagsRaw
+            .split(",")
+            .map((t) => t.trim().replace(/^#/, ""))
+            .filter(Boolean)
+        : [category];
       const readMinutes = Math.max(1, Math.ceil(content.split(/\s+/).length / 200));
 
       const submitBtn = form.querySelector("button[type='submit']");
       const origBtnHtml = submitBtn ? submitBtn.innerHTML : "";
       if (submitBtn) {
         submitBtn.disabled = true;
-        submitBtn.innerHTML = `<span>Broadcasting...</span>`;
+        submitBtn.innerHTML = `<span>Publishing to Database...</span>`;
       }
 
       const postPayload = {
@@ -910,12 +1120,7 @@ function initCreateBlogPage() {
         content,
         category,
         tags,
-        coverImage,
-        author: {
-          name: user.name,
-          avatar: user.avatar,
-          role: user.role || "Author"
-        }
+        coverImage
       };
 
       let createdPost = null;
@@ -925,8 +1130,18 @@ function initCreateBlogPage() {
           const res = await BlogAPI.blogs.create(postPayload);
           if (res.success && res.data) {
             createdPost = res.data;
-          } else {
-            showToast(res.message || "Could not publish to API", "error");
+          } else if (!res.offline) {
+            showToast(res.message || "Could not publish story.", "error");
+            if (submitBtn) {
+              submitBtn.disabled = false;
+              submitBtn.innerHTML = origBtnHtml;
+            }
+            if (res.status === 401) {
+              setTimeout(() => {
+                window.location.href = "login.html";
+              }, 1100);
+            }
+            return;
           }
         } catch (apiErr) {
           console.warn("API publish failed, falling back to local:", apiErr);
@@ -944,11 +1159,16 @@ function initCreateBlogPage() {
           tags,
           coverImage,
           author: {
+            userId: user.id,
             name: user.name,
             avatar: user.avatar,
             role: user.role || "Author"
           },
-          publishedAt: new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
+          publishedAt: new Date().toLocaleDateString("en-US", {
+            month: "short",
+            day: "numeric",
+            year: "numeric"
+          }),
           readTime: `${readMinutes} min read`,
           views: 1,
           likes: 0,
@@ -962,10 +1182,10 @@ function initCreateBlogPage() {
       posts.unshift(createdPost);
       Storage.savePosts(posts);
 
-      showToast("🎉 Story broadcasted to BlogSpace!", "success");
+      showToast("🎉 Story published to MongoDB!", "success");
       setTimeout(() => {
-        window.location.href = `post.html?id=${createdPost.id}`;
-      }, 900);
+        window.location.href = `post.html?id=${encodeURIComponent(createdPost.id || createdPost.slug)}`;
+      }, 800);
     });
   }
 }
@@ -976,166 +1196,343 @@ function initCreateBlogPage() {
 function initPostDetailPage() {
   const params = new URLSearchParams(window.location.search);
   const postId = params.get("id");
+  const detailContainer = document.getElementById("postDetailContainer");
+  const relatedSection = document.getElementById("relatedPostsSection");
 
-  function renderPost(post, posts) {
-    document.title = `${post.title} — BlogSpace`;
-
-    const detailContainer = document.getElementById("postDetailContainer");
+  if (!postId) {
     if (detailContainer) {
-      const formattedBody = post.content
-        .split("\n\n")
-        .map(block => {
-          if (block.startsWith("```")) {
-            const code = block.replace(/```[a-z]*/g, "").trim();
-            return `<pre style="background: var(--bg-surface); padding: 1.5rem; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); overflow-x: auto; margin: 2rem 0; font-family: var(--font-mono); font-size: 0.95rem; line-height: 1.6;"><code>${escapeHtml(code)}</code></pre>`;
-          }
-          if (block.startsWith("## ")) return `<h2>${block.replace("## ", "")}</h2>`;
-          if (block.startsWith("### ")) return `<h3>${block.replace("### ", "")}</h3>`;
-          if (block.startsWith("> ")) return `<blockquote>${block.replace("> ", "")}</blockquote>`;
-          return `<p>${block}</p>`;
-        })
-        .join("");
-
       detailContainer.innerHTML = `
-        <div class="post-header">
-          <div style="display: flex; align-items: center; gap: 0.85rem; margin-bottom: 1.25rem;">
-            <span class="badge badge-pink">${post.category}</span>
-            <span style="font-size: 0.875rem; color: var(--text-dim);">${post.publishedAt} · ${post.readTime}</span>
-          </div>
-
-          <h1 class="post-title">${post.title}</h1>
-
-          <div class="author-block" style="margin-top: 1.75rem;">
-            <img src="${post.author.avatar}" alt="${post.author.name}" class="avatar-img" style="width: 48px; height: 48px;" />
-            <div class="author-info">
-              <h5 style="font-size: 1.05rem;">${post.author.name}</h5>
-              <p>${post.author.role || 'Contributor'} · ${(post.views || 0).toLocaleString()} views</p>
-            </div>
-          </div>
+        <div class="empty-state">
+          <div class="empty-state-icon">📄</div>
+          <h2>No article selected</h2>
+          <p style="color: var(--text-muted); margin: 0.75rem 0 1.5rem;">Choose an engineering story from the feed to read its full details.</p>
+          <a href="index.html" class="btn btn-primary btn-sm">← Explore All Stories</a>
         </div>
-
-        <img src="${post.coverImage}" alt="${post.title}" class="post-hero-image" />
-
-        <div class="post-body">
-          ${formattedBody}
-        </div>
-
-        <!-- Interaction Bar -->
-        <div style="display: flex; align-items: center; justify-content: space-between; padding: 1.75rem 0; border-top: 1px solid var(--border-subtle); border-bottom: 1px solid var(--border-subtle); margin: 3.5rem 0; flex-wrap: wrap; gap: 1rem;">
-          <button class="btn btn-outline" id="postLikeBtn" style="gap: 0.6rem;">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path></svg>
-            <span id="postDetailLikeCount">${post.likes || 0}</span> Endorsements
-          </button>
-
-          <div style="display: flex; gap: 0.6rem;">
-            <button class="btn btn-secondary btn-sm" onclick="navigator.clipboard.writeText(window.location.href); showToast('Article URL copied to clipboard!', 'success');">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-              <span>Share Story</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- Comments Section -->
-        <section class="comments-section">
-          <h3 style="font-size: 1.6rem; margin-bottom: 1.75rem;">Community Discussion (${post.comments ? post.comments.length : 0})</h3>
-          
-          <form id="commentForm" style="margin-bottom: 2.5rem;">
-            <div class="form-group">
-              <textarea id="commentInput" class="form-input" rows="3" placeholder="Share your architectural thoughts or feedback..." style="resize: vertical;" required></textarea>
-            </div>
-            <button type="submit" class="btn btn-primary btn-sm">Post Comment</button>
-          </form>
-
-          <div id="commentsList">
-            ${(post.comments && post.comments.length > 0) ? post.comments.map(c => `
-              <div class="comment-card">
-                <div style="display: flex; justify-content: space-between; margin-bottom: 0.5rem;">
-                  <strong style="font-size: 0.95rem; color: var(--text-main);">${c.name}</strong>
-                  <span style="font-size: 0.8rem; color: var(--text-dim);">${c.date}</span>
-                </div>
-                <p style="font-size: 0.925rem; color: var(--text-muted); line-height: 1.6;">${c.text}</p>
-              </div>
-            `).join("") : `<p style="color: var(--text-dim);">No discussions started yet. Be the first to share your perspective!</p>`}
-          </div>
-        </section>
       `;
-
-      // Like Button
-      const postLikeBtn = document.getElementById("postLikeBtn");
-      if (postLikeBtn) {
-        postLikeBtn.addEventListener("click", async () => {
-          post.likes = (post.likes || 0) + 1;
-          Storage.savePosts(posts);
-          document.getElementById("postDetailLikeCount").textContent = post.likes;
-          showToast("Endorsement registered!", "success");
-
-          if (window.BlogAPI) {
-            try {
-              await BlogAPI.blogs.like(post.id);
-            } catch (e) {}
-          }
-        });
-      }
-
-      // Comment Submission
-      const commentForm = document.getElementById("commentForm");
-      if (commentForm) {
-        commentForm.addEventListener("submit", async (e) => {
-          e.preventDefault();
-          const text = document.getElementById("commentInput").value.trim();
-          if (!text) return;
-
-          const currentUser = Storage.getUser() || { name: "Guest Engineer" };
-          const newComment = {
-            id: "c-" + Date.now(),
-            name: currentUser.name,
-            text,
-            date: "Just now"
-          };
-
-          if (window.BlogAPI) {
-            try {
-              await BlogAPI.blogs.addComment(post.id, { text, name: currentUser.name });
-            } catch (e) {}
-          }
-
-          if (!post.comments) post.comments = [];
-          post.comments.push(newComment);
-          Storage.savePosts(posts);
-
-          showToast("Comment submitted!", "success");
-          initPostDetailPage();
-        });
-      }
     }
-  }
-
-  const posts = Storage.getPosts();
-  let post = posts.find(p => p.id === postId) || posts[0];
-
-  if (!post && !postId) {
-    window.location.href = "index.html";
     return;
   }
 
-  if (post) {
-    post.views = (post.views || 0) + 1;
-    Storage.savePosts(posts);
-    renderPost(post, posts);
+  function renderNotFound(message) {
+    if (detailContainer) {
+      detailContainer.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-state-icon">🔍</div>
+          <h2>Story Not Found</h2>
+          <p style="color: var(--text-muted); margin: 0.75rem 0 1.5rem;">${escapeHtml(message || "This article may have been moved or deleted.")}</p>
+          <a href="index.html" class="btn btn-primary btn-sm">← Return to Articles</a>
+        </div>
+      `;
+    }
   }
 
-  // Fetch live from REST API
-  if (postId && window.BlogAPI) {
-    BlogAPI.blogs.getById(postId).then((res) => {
-      if (res.success && res.data) {
-        renderPost(res.data, posts);
+  function renderCommentsSection(post) {
+    const comments = Array.isArray(post.comments) ? post.comments : [];
+    const countEl = document.getElementById("commentsCountHeading");
+    if (countEl) {
+      countEl.textContent = `Community Discussion (${comments.length})`;
+    }
+    const listEl = document.getElementById("commentsList");
+    if (listEl) {
+      listEl.innerHTML =
+        comments.length > 0
+          ? comments
+              .map(
+                (c) => `
+              <div class="comment-card">
+                <div style="display: flex; justify-content: space-between; margin-bottom: 0.5rem;">
+                  <strong style="font-size: 0.95rem; color: var(--text-main);">${escapeHtml(c.name)}</strong>
+                  <span style="font-size: 0.8rem; color: var(--text-dim);">${escapeHtml(c.date || "Just now")}</span>
+                </div>
+                <p style="font-size: 0.925rem; color: var(--text-muted); line-height: 1.6;">${escapeHtml(c.text)}</p>
+              </div>
+            `
+              )
+              .join("")
+          : `<p style="color: var(--text-dim);">No discussions started yet. Be the first to share your perspective!</p>`;
+    }
+  }
+
+  function renderRelatedPosts(currentPost) {
+    if (!relatedSection || !window.BlogAPI) return;
+    BlogAPI.blogs
+      .getAll()
+      .then((res) => {
+        if (!res.success || !Array.isArray(res.data)) return;
+        const related = res.data
+          .filter((p) => p.id !== currentPost.id)
+          .sort((a, b) => {
+            const aSameCat = a.category === currentPost.category ? 1 : 0;
+            const bSameCat = b.category === currentPost.category ? 1 : 0;
+            return bSameCat - aSameCat;
+          })
+          .slice(0, 3);
+
+        if (related.length === 0) return;
+
+        relatedSection.style.display = "block";
+        relatedSection.innerHTML = `
+          <h3 style="font-size: 1.5rem;">More Engineering Stories</h3>
+          <div class="related-posts-grid">
+            ${related
+              .map((p) => {
+                const pKey = encodeURIComponent(p.id || p.slug);
+                const cover = sanitizeUrl(
+                  p.coverImage,
+                  "https://images.unsplash.com/photo-1555066931-4365d14bab8c?auto=format&fit=crop&w=1200&q=80"
+                );
+                return `
+                  <article class="blog-card">
+                    <div class="card-img-wrapper" style="height: 160px;">
+                      <a href="post.html?id=${pKey}">
+                        <img src="${escapeHtml(cover)}" alt="${escapeHtml(p.title)}" class="card-img" loading="lazy" />
+                      </a>
+                      <div class="card-badge-overlay">
+                        <span class="badge badge-cyan">${escapeHtml(p.category)}</span>
+                      </div>
+                    </div>
+                    <div class="card-body" style="padding: 1.25rem;">
+                      <div class="card-info-meta">
+                        <span>${escapeHtml(p.publishedAt)}</span>
+                        <span>•</span>
+                        <span>${escapeHtml(p.readTime)}</span>
+                      </div>
+                      <h4 class="blog-card-title" style="font-size: 1.05rem;">
+                        <a href="post.html?id=${pKey}">${escapeHtml(p.title)}</a>
+                      </h4>
+                    </div>
+                  </article>
+                `;
+              })
+              .join("")}
+          </div>
+        `;
+      })
+      .catch(() => {});
+  }
+
+  function renderPost(post) {
+    document.title = `${post.title} — BlogSpace`;
+    if (!detailContainer) return;
+
+    const currentUser = Storage.getUser();
+    const isOwner =
+      currentUser &&
+      ((post.author?.userId && currentUser.id && post.author.userId === currentUser.id) ||
+        (post.author?.name && post.author.name === currentUser.name));
+
+    const formattedBody = renderMarkdown(post.content);
+    const coverImg = sanitizeUrl(
+      post.coverImage,
+      "https://images.unsplash.com/photo-1555066931-4365d14bab8c?auto=format&fit=crop&w=1200&q=80"
+    );
+    const avatarImg = sanitizeUrl(
+      post.author?.avatar,
+      "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80"
+    );
+    const tags = Array.isArray(post.tags) ? post.tags : [];
+
+    detailContainer.innerHTML = `
+      <div class="post-header">
+        <div style="display: flex; align-items: center; gap: 0.85rem; margin-bottom: 1.25rem; flex-wrap: wrap;">
+          <span class="badge badge-pink">${escapeHtml(post.category)}</span>
+          <span style="font-size: 0.875rem; color: var(--text-dim);">${escapeHtml(post.publishedAt)} · ${escapeHtml(post.readTime)}</span>
+        </div>
+
+        <h1 class="post-title">${escapeHtml(post.title)}</h1>
+
+        <div class="author-block" style="margin-top: 1.75rem;">
+          <img src="${escapeHtml(avatarImg)}" alt="${escapeHtml(post.author?.name || "Author")}" class="avatar-img" style="width: 48px; height: 48px;" />
+          <div class="author-info">
+            <h5 style="font-size: 1.05rem;">${escapeHtml(post.author?.name || "BlogSpace Writer")}</h5>
+            <p>${escapeHtml(post.author?.role || "Contributor")} · ${(post.views || 0).toLocaleString()} views</p>
+          </div>
+        </div>
+      </div>
+
+      <img src="${escapeHtml(coverImg)}" alt="${escapeHtml(post.title)}" class="post-hero-image" />
+
+      <div class="post-body">
+        ${formattedBody}
+      </div>
+
+      ${
+        tags.length > 0
+          ? `<div class="post-tags-list">${tags
+              .map((tag) => `<span class="post-tag-chip">#${escapeHtml(tag)}</span>`)
+              .join("")}</div>`
+          : ""
       }
-    }).catch(() => {});
-  }
-}
 
-function escapeHtml(str) {
-  return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      <!-- Interaction Bar -->
+      <div style="display: flex; align-items: center; justify-content: space-between; padding: 1.75rem 0; border-top: 1px solid var(--border-subtle); border-bottom: 1px solid var(--border-subtle); margin: 3.5rem 0; flex-wrap: wrap; gap: 1rem;">
+        <button class="btn btn-outline" id="postLikeBtn" style="gap: 0.6rem;">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path></svg>
+          <span id="postDetailLikeCount">${post.likes || 0}</span> Endorsements
+        </button>
+
+        <div style="display: flex; gap: 0.6rem; flex-wrap: wrap;">
+          <button class="btn btn-secondary btn-sm" id="sharePostBtn">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+            <span>Share Story</span>
+          </button>
+          ${
+            isOwner
+              ? `<button class="btn btn-danger btn-sm" id="deleteDetailPostBtn">Delete Story</button>`
+              : ""
+          }
+        </div>
+      </div>
+
+      <!-- Comments Section -->
+      <section class="comments-section">
+        <h3 id="commentsCountHeading" style="font-size: 1.6rem; margin-bottom: 1.75rem;">Community Discussion (${post.comments ? post.comments.length : 0})</h3>
+        
+        <form id="commentForm" style="margin-bottom: 2.5rem;">
+          <div class="form-group">
+            <textarea id="commentInput" class="form-input" rows="3" placeholder="Share your architectural thoughts or feedback..." style="resize: vertical;" required></textarea>
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm">Post Comment</button>
+        </form>
+
+        <div id="commentsList"></div>
+      </section>
+    `;
+
+    renderCommentsSection(post);
+    renderRelatedPosts(post);
+
+    const shareBtn = document.getElementById("sharePostBtn");
+    if (shareBtn) {
+      shareBtn.addEventListener("click", () => {
+        navigator.clipboard.writeText(window.location.href);
+        showToast("Article URL copied to clipboard!", "success");
+      });
+    }
+
+    const deleteDetailBtn = document.getElementById("deleteDetailPostBtn");
+    if (deleteDetailBtn) {
+      deleteDetailBtn.addEventListener("click", async () => {
+        if (!confirm("Are you sure you want to delete this story?")) return;
+        if (window.BlogAPI) {
+          const res = await BlogAPI.blogs.delete(post.id);
+          if (!res.success && !res.offline) {
+            showToast(res.message || "Could not delete story.", "error");
+            return;
+          }
+        }
+        showToast("Story deleted.", "info");
+        setTimeout(() => {
+          window.location.href = "dashboard.html";
+        }, 500);
+      });
+    }
+
+    // Like Button
+    const postLikeBtn = document.getElementById("postLikeBtn");
+    if (postLikeBtn) {
+      postLikeBtn.addEventListener("click", async () => {
+        if (window.BlogAPI) {
+          try {
+            const res = await BlogAPI.blogs.like(post.id);
+            if (res.success && typeof res.likes === "number") {
+              post.likes = res.likes;
+              document.getElementById("postDetailLikeCount").textContent = post.likes;
+              showToast("Endorsement registered!", "success");
+              return;
+            }
+          } catch (_e) {}
+        }
+
+        post.likes = (post.likes || 0) + 1;
+        document.getElementById("postDetailLikeCount").textContent = post.likes;
+        showToast("Endorsement registered!", "success");
+      });
+    }
+
+    // Comment Submission
+    const commentForm = document.getElementById("commentForm");
+    if (commentForm) {
+      commentForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const inputEl = document.getElementById("commentInput");
+        const text = inputEl.value.trim();
+        if (!text) return;
+
+        const activeUser = Storage.getUser() || { name: "Guest Engineer" };
+        let savedComment = {
+          id: "c-" + Date.now(),
+          name: activeUser.name,
+          text,
+          date: "Just now"
+        };
+
+        if (window.BlogAPI) {
+          try {
+            const res = await BlogAPI.blogs.addComment(post.id, {
+              text,
+              name: activeUser.name
+            });
+            if (res.success && res.data) {
+              savedComment = res.data;
+            } else if (!res.offline) {
+              showToast(res.message || "Could not submit comment.", "error");
+              return;
+            }
+          } catch (_e) {}
+        }
+
+        if (!Array.isArray(post.comments)) post.comments = [];
+        post.comments.push(savedComment);
+        inputEl.value = "";
+        renderCommentsSection(post);
+        showToast("Comment submitted!", "success");
+      });
+    }
+  }
+
+  // Fetch live story directly from MongoDB via REST API
+  if (window.BlogAPI) {
+    BlogAPI.blogs
+      .getById(postId)
+      .then((res) => {
+        if (res.success && res.data) {
+          renderPost(res.data);
+          return;
+        }
+        if (res.offline) {
+          const cached = Storage.getPosts().find(
+            (p) => p.id === postId || p.slug === postId || p.legacyId === postId
+          );
+          if (cached) {
+            renderPost(cached);
+          } else {
+            renderNotFound("Backend is offline and story was not cached.");
+          }
+          return;
+        }
+        renderNotFound(res.message || "Article not found in database.");
+      })
+      .catch(() => {
+        const cached = Storage.getPosts().find(
+          (p) => p.id === postId || p.slug === postId || p.legacyId === postId
+        );
+        if (cached) {
+          renderPost(cached);
+        } else {
+          renderNotFound("Unable to load article from database.");
+        }
+      });
+  } else {
+    const cached = Storage.getPosts().find(
+      (p) => p.id === postId || p.slug === postId || p.legacyId === postId
+    );
+    if (cached) {
+      renderPost(cached);
+    } else {
+      renderNotFound();
+    }
+  }
 }
 
 // ==========================================
@@ -1150,8 +1547,8 @@ function initLoginPage() {
 
   if (demoFillBtn) {
     demoFillBtn.addEventListener("click", () => {
-      emailInput.value = DEFAULT_USER.email;
-      passwordInput.value = DEFAULT_USER.password;
+      emailInput.value = DEMO_CREDENTIALS.email;
+      passwordInput.value = DEMO_CREDENTIALS.password;
       showToast("Evaluator credentials loaded", "info");
     });
   }
@@ -1176,43 +1573,31 @@ function initLoginPage() {
         submitBtn.innerHTML = "Authenticating...";
       }
 
-      // Try Backend REST API first
       if (window.BlogAPI) {
         try {
           const res = await BlogAPI.auth.login({ email, password });
           if (res.success && res.user) {
             Storage.setUser(res.user);
             showToast(`Welcome back, ${res.user.name}!`, "success");
-            setTimeout(() => window.location.href = "dashboard.html", 700);
-            return;
-          } else if (!res.offline) {
-            showToast(res.message || "Invalid credentials.", "error");
-            if (submitBtn) {
-              submitBtn.disabled = false;
-              submitBtn.innerHTML = origBtnText;
-            }
+            setTimeout(() => {
+              window.location.href = "dashboard.html";
+            }, 600);
             return;
           }
-        } catch (apiErr) {
-          console.warn("API login failed, falling back to local store:", apiErr);
+          showToast(
+            res.offline
+              ? "Server offline. Start the backend server with 'npm start'."
+              : res.message || "Invalid email or password.",
+            "error"
+          );
+        } catch (_err) {
+          showToast("Authentication request failed.", "error");
         }
       }
 
-      // Local fallback if API server is offline
-      const users = Storage.getUsersList();
-      const matched = users.find(u => u.email.toLowerCase() === email.toLowerCase() && u.password === password);
-
-      if (matched || (email === DEFAULT_USER.email && password === DEFAULT_USER.password)) {
-        const userObj = matched || DEFAULT_USER;
-        Storage.setUser(userObj);
-        showToast(`Welcome back, ${userObj.name}!`, "success");
-        setTimeout(() => window.location.href = "dashboard.html", 700);
-      } else {
-        showToast("Invalid credentials. Click 'Fill Demo' to evaluate instantly.", "error");
-        if (submitBtn) {
-          submitBtn.disabled = false;
-          submitBtn.innerHTML = origBtnText;
-        }
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = origBtnText;
       }
     });
   }
@@ -1250,7 +1635,6 @@ function initRegisterPage() {
         submitBtn.innerHTML = "Creating Author Account...";
       }
 
-      // Try Backend REST API first
       if (window.BlogAPI) {
         try {
           const res = await BlogAPI.auth.register({
@@ -1262,38 +1646,27 @@ function initRegisterPage() {
 
           if (res.success && res.user) {
             Storage.setUser(res.user);
-            showToast("🎉 Author account registered! Redirecting...", "success");
-            setTimeout(() => window.location.href = "dashboard.html", 700);
-            return;
-          } else if (!res.offline) {
-            showToast(res.message || "Registration failed.", "error");
-            if (submitBtn) {
-              submitBtn.disabled = false;
-              submitBtn.innerHTML = origBtnText;
-            }
+            showToast("🎉 Author account registered in MongoDB!", "success");
+            setTimeout(() => {
+              window.location.href = "dashboard.html";
+            }, 600);
             return;
           }
-        } catch (apiErr) {
-          console.warn("API registration failed, falling back to local store:", apiErr);
+          showToast(
+            res.offline
+              ? "Server offline. Start the backend server with 'npm start'."
+              : res.message || "Registration failed.",
+            "error"
+          );
+        } catch (_err) {
+          showToast("Registration request failed.", "error");
         }
       }
 
-      // Local fallback if API server is offline
-      const newUser = {
-        id: "user-" + Date.now(),
-        name,
-        email,
-        password,
-        avatar: `https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=200&q=80`,
-        role: "Software Engineer",
-        bio: "Writing technical deep-dives on BlogSpace."
-      };
-
-      Storage.saveUserToRegistry(newUser);
-      Storage.setUser(newUser);
-
-      showToast("Author account verified! Redirecting...", "success");
-      setTimeout(() => window.location.href = "dashboard.html", 700);
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = origBtnText;
+      }
     });
   }
 }

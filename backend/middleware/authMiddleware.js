@@ -1,15 +1,19 @@
 const jwt = require("jsonwebtoken");
+const mongoose = require("mongoose");
 const { JWT_SECRET } = require("../config/config");
-const db = require("../storage/db");
+const User = require("../models/User");
 
-// Verify JWT token and attach user to req.user (Required auth)
-function protect(req, res, next) {
-  let token;
+function extractBearerToken(req) {
   const authHeader = req.headers.authorization;
-
   if (authHeader && authHeader.startsWith("Bearer ")) {
-    token = authHeader.split(" ")[1];
+    return authHeader.split(" ")[1];
   }
+  return null;
+}
+
+// Verify JWT token and attach user from MongoDB to req.user (Required auth)
+async function protect(req, res, next) {
+  const token = extractBearerToken(req);
 
   if (!token) {
     return res.status(401).json({
@@ -20,7 +24,15 @@ function protect(req, res, next) {
 
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
-    const user = db.users.findById(decoded.id);
+
+    if (!decoded.id || !mongoose.Types.ObjectId.isValid(decoded.id)) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid authentication token payload."
+      });
+    }
+
+    const user = await User.findById(decoded.id);
 
     if (!user) {
       return res.status(401).json({
@@ -29,8 +41,7 @@ function protect(req, res, next) {
       });
     }
 
-    const { password, ...sanitizedUser } = user;
-    req.user = sanitizedUser;
+    req.user = user.toJSON();
     next();
   } catch (err) {
     return res.status(401).json({
@@ -41,24 +52,20 @@ function protect(req, res, next) {
   }
 }
 
-// Optional Auth (Attaches req.user if token is valid, otherwise continues)
-function optionalAuth(req, res, next) {
-  let token;
-  const authHeader = req.headers.authorization;
-
-  if (authHeader && authHeader.startsWith("Bearer ")) {
-    token = authHeader.split(" ")[1];
-  }
+// Optional Auth (Attaches req.user from MongoDB if token is valid, otherwise continues)
+async function optionalAuth(req, res, next) {
+  const token = extractBearerToken(req);
 
   if (token) {
     try {
       const decoded = jwt.verify(token, JWT_SECRET);
-      const user = db.users.findById(decoded.id);
-      if (user) {
-        const { password, ...sanitizedUser } = user;
-        req.user = sanitizedUser;
+      if (decoded.id && mongoose.Types.ObjectId.isValid(decoded.id)) {
+        const user = await User.findById(decoded.id);
+        if (user) {
+          req.user = user.toJSON();
+        }
       }
-    } catch (err) {
+    } catch (_err) {
       // Ignored for optional auth
     }
   }

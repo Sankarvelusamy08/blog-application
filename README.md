@@ -3,12 +3,13 @@
 ![HTML5](https://img.shields.io/badge/HTML5-E34F26?style=for-the-badge&logo=html5&logoColor=white)
 ![CSS3](https://img.shields.io/badge/CSS3-1572B6?style=for-the-badge&logo=css3&logoColor=white)
 ![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?style=for-the-badge&logo=javascript&logoColor=black)
-![LocalStorage](https://img.shields.io/badge/Storage-LocalStorage-blueviolet?style=for-the-badge)
+![Node.js](https://img.shields.io/badge/Node.js-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)
+![MongoDB](https://img.shields.io/badge/MongoDB-47A248?style=for-the-badge&logo=mongodb&logoColor=white)
 ![Status](https://img.shields.io/badge/Status-Completed-success?style=for-the-badge)
 
-**BlogSpace** is an aesthetic, fully responsive frontend blog application built from scratch using pure **HTML5, Vanilla CSS, and JavaScript (ES6+)**. Designed with modern glassmorphism, dynamic animations, theme switching, and persistent client-side data management using `localStorage`.
+**BlogSpace** is a full-stack technical publishing platform built with **HTML5, Vanilla CSS, ES6+ JavaScript, Node.js, Express, and MongoDB (Mongoose)**. It features secure JWT authentication, bcrypt password hashing, full database-backed blog CRUD, rich markdown rendering, and a dedicated individual article reader page.
 
-> **Submission for:** Module 1 (Day 1 – Day 4) · High Priority Beginner Frontend Development
+> **Module 3:** Database Integration (MongoDB & Mongoose) · Secure Credentials, Blog Persistence & Article Reader
 
 ---
 
@@ -101,11 +102,11 @@ BlogSpace/
 
 ## 🚀 How to Run the Backend & Application
 
-### 1. Start the Node.js / Express Server
-Install dependencies (if not already installed) and start the server:
+### 1. Configure MongoDB & Start the Server
+Set `MONGO_URI` in `backend/.env` to your MongoDB Atlas or local MongoDB connection string (defaults to `mongodb://127.0.0.1:27017/blogspace`; in non-production, if local MongoDB isn't running, the server falls back to `mongodb-memory-server` for instant evaluation):
 
 ```bash
-npm install
+npm run backend:install
 npm start
 ```
 *Or for hot-reloading development:*

@@ -1,24 +1,91 @@
-const db = require("../storage/db");
+const mongoose = require("mongoose");
+const Blog = require("../models/Blog");
+
+function escapeRegex(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildIdentifierQuery(idOrSlug) {
+  const conditions = [{ slug: idOrSlug.toLowerCase() }, { legacyId: idOrSlug }];
+  if (mongoose.Types.ObjectId.isValid(idOrSlug)) {
+    conditions.unshift({ _id: idOrSlug });
+  }
+  return { $or: conditions };
+}
+
+async function generateUniqueSlug(title) {
+  const baseSlug =
+    (title || "untitled-post")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/(^-|-$)/g, "") || "untitled-post";
+
+  const existing = await Blog.exists({ slug: baseSlug });
+  if (!existing) return baseSlug;
+
+  return `${baseSlug}-${Date.now().toString(36)}`;
+}
+
+function parseTags(tags, category) {
+  if (Array.isArray(tags)) {
+    const cleaned = tags.map((t) => String(t).trim().replace(/^#/, "")).filter(Boolean);
+    return cleaned.length > 0 ? cleaned : [category || "Technology"];
+  }
+  if (typeof tags === "string" && tags.trim()) {
+    const cleaned = tags
+      .split(",")
+      .map((t) => t.trim().replace(/^#/, ""))
+      .filter(Boolean);
+    return cleaned.length > 0 ? cleaned : [category || "Technology"];
+  }
+  return [category || "Technology"];
+}
 
 /**
  * @route   GET /api/blogs
- * @desc    Get all blog posts with optional filters (category, search, author)
+ * @desc    Retrieve all blog posts from MongoDB with optional filters
  * @access  Public
  */
 exports.getAllBlogs = async (req, res, next) => {
   try {
-    const { category, search, author, featured } = req.query;
+    const { category, search, author, featured, status } = req.query;
+    const filter = {};
 
-    let posts = db.posts.getAll({ category, search, author });
+    if (status && ["Published", "Draft"].includes(status)) {
+      filter.status = status;
+    } else {
+      filter.status = "Published";
+    }
+
+    if (category && category.toLowerCase() !== "all") {
+      filter.category = new RegExp(`^${escapeRegex(category.trim())}$`, "i");
+    }
+
+    if (author && author.trim()) {
+      filter["author.name"] = new RegExp(escapeRegex(author.trim()), "i");
+    }
 
     if (featured === "true") {
-      posts = posts.filter((p) => p.featured);
+      filter.featured = true;
     }
+
+    if (search && search.trim()) {
+      const regex = new RegExp(escapeRegex(search.trim()), "i");
+      filter.$or = [
+        { title: regex },
+        { excerpt: regex },
+        { category: regex },
+        { tags: regex },
+        { "author.name": regex }
+      ];
+    }
+
+    const posts = await Blog.find(filter).sort({ createdAt: -1 });
 
     return res.status(200).json({
       success: true,
       count: posts.length,
-      data: posts
+      data: posts.map((post) => post.toJSON())
     });
   } catch (err) {
     next(err);
@@ -27,19 +94,19 @@ exports.getAllBlogs = async (req, res, next) => {
 
 /**
  * @route   GET /api/blogs/:id
- * @desc    Get a single blog post by ID or slug (increments view count)
+ * @desc    Retrieve a single blog post by ID, legacyId, or slug & increment views
  * @access  Public
  */
 exports.getBlogById = async (req, res, next) => {
   try {
     const { id } = req.params;
+    const query = buildIdentifierQuery(id);
 
-    // Increment view count on read
-    let post = db.posts.incrementViews(id);
-
-    if (!post) {
-      post = db.posts.findById(id);
-    }
+    const post = await Blog.findOneAndUpdate(
+      query,
+      { $inc: { views: 1 } },
+      { returnDocument: "after" }
+    );
 
     if (!post) {
       return res.status(404).json({
@@ -50,7 +117,7 @@ exports.getBlogById = async (req, res, next) => {
 
     return res.status(200).json({
       success: true,
-      data: post
+      data: post.toJSON()
     });
   } catch (err) {
     next(err);
@@ -59,14 +126,13 @@ exports.getBlogById = async (req, res, next) => {
 
 /**
  * @route   POST /api/blogs
- * @desc    Create and publish a new blog post
- * @access  Public (Optional JWT for author identification)
+ * @desc    Create and publish a new blog post in MongoDB
+ * @access  Private (JWT Required)
  */
 exports.createBlog = async (req, res, next) => {
   try {
-    const { title, content, category, tags, coverImage, excerpt } = req.body;
+    const { title, content, category, tags, coverImage, excerpt, status } = req.body;
 
-    // 1. Validation
     if (!title || !title.trim()) {
       return res.status(400).json({
         success: false,
@@ -88,55 +154,99 @@ exports.createBlog = async (req, res, next) => {
       });
     }
 
-    // 2. Author Resolution (from verified JWT req.user or request body or fallback)
-    let authorData = {
-      name: "Sankar Velusamy",
-      avatar: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80",
-      role: "Principal Frontend Architect"
-    };
+    const trimmedCategory = category?.trim() || "Web Dev";
+    const slug = await generateUniqueSlug(title.trim());
 
-    if (req.user) {
-      authorData = {
-        id: req.user.id,
-        name: req.user.name,
-        avatar: req.user.avatar || authorData.avatar,
-        role: req.user.role || authorData.role
-      };
-    } else if (req.body.author && req.body.author.name) {
-      authorData = {
-        name: req.body.author.name,
-        avatar: req.body.author.avatar || authorData.avatar,
-        role: req.body.author.role || authorData.role
-      };
-    }
-
-    // 3. Process Tags
-    let processedTags = ["Technology"];
-    if (Array.isArray(tags)) {
-      processedTags = tags.filter(Boolean);
-    } else if (typeof tags === "string" && tags.trim()) {
-      processedTags = tags.split(",").map((t) => t.trim().replace(/^#/, "")).filter(Boolean);
-    } else if (category) {
-      processedTags = [category];
-    }
-
-    // 4. Create post in database
-    const newPost = db.posts.create({
+    const newPost = await Blog.create({
       title: title.trim(),
+      slug,
       content: content.trim(),
-      category: category?.trim() || "Web Dev",
-      tags: processedTags,
+      category: trimmedCategory,
+      tags: parseTags(tags, trimmedCategory),
       coverImage:
         coverImage?.trim() ||
         "https://images.unsplash.com/photo-1555066931-4365d14bab8c?auto=format&fit=crop&w=1200&q=80",
       excerpt: excerpt?.trim(),
-      author: authorData
+      status: status === "Draft" ? "Draft" : "Published",
+      author: {
+        userId: req.user.id,
+        name: req.user.name,
+        avatar:
+          req.user.avatar ||
+          "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80",
+        role: req.user.role || "Author"
+      }
     });
 
     return res.status(201).json({
       success: true,
       message: "🎉 Story successfully published to BlogSpace!",
-      data: newPost
+      data: newPost.toJSON()
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * @route   PUT /api/blogs/:id
+ * @desc    Update a blog post in MongoDB (author only)
+ * @access  Private (JWT Required)
+ */
+exports.updateBlog = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const post = await Blog.findOne(buildIdentifierQuery(id));
+
+    if (!post) {
+      return res.status(404).json({
+        success: false,
+        message: `Blog story not found with identifier '${id}'.`
+      });
+    }
+
+    const isOwner =
+      post.author?.userId && post.author.userId.toString() === req.user.id;
+    if (!isOwner) {
+      return res.status(403).json({
+        success: false,
+        message: "You are not authorized to update this blog post."
+      });
+    }
+
+    const { title, content, category, tags, coverImage, excerpt, status } = req.body;
+    if (title !== undefined) {
+      if (!title.trim() || title.trim().length < 3) {
+        return res.status(400).json({
+          success: false,
+          message: "Title must be at least 3 characters long."
+        });
+      }
+      post.title = title.trim();
+    }
+    if (content !== undefined) {
+      if (!content.trim()) {
+        return res.status(400).json({
+          success: false,
+          message: "Article body content is required."
+        });
+      }
+      post.content = content.trim();
+      const words = post.content.split(/\s+/).filter(Boolean).length;
+      post.readTime = `${Math.max(1, Math.ceil(words / 200))} min read`;
+    }
+    if (category !== undefined) post.category = category.trim() || post.category;
+    if (tags !== undefined) post.tags = parseTags(tags, post.category);
+    if (coverImage !== undefined && coverImage.trim()) post.coverImage = coverImage.trim();
+    if (excerpt !== undefined) post.excerpt = excerpt.trim();
+    if (status === "Published" || status === "Draft") post.status = status;
+
+    await post.save();
+
+    return res.status(200).json({
+      success: true,
+      message: "Story updated successfully.",
+      data: post.toJSON()
     });
   } catch (err) {
     next(err);
@@ -145,13 +255,17 @@ exports.createBlog = async (req, res, next) => {
 
 /**
  * @route   POST /api/blogs/:id/like
- * @desc    Increment likes for a blog post
+ * @desc    Increment likes for a blog post in MongoDB
  * @access  Public
  */
 exports.likeBlog = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const post = db.posts.incrementLikes(id);
+    const post = await Blog.findOneAndUpdate(
+      buildIdentifierQuery(id),
+      { $inc: { likes: 1 } },
+      { returnDocument: "after" }
+    );
 
     if (!post) {
       return res.status(404).json({
@@ -172,8 +286,8 @@ exports.likeBlog = async (req, res, next) => {
 
 /**
  * @route   POST /api/blogs/:id/comments
- * @desc    Add a reader comment to a blog post
- * @access  Public
+ * @desc    Add a reader comment to a blog post in MongoDB
+ * @access  Public (Optional JWT for author attribution)
  */
 exports.addComment = async (req, res, next) => {
   try {
@@ -192,23 +306,36 @@ exports.addComment = async (req, res, next) => {
       (name && name.trim()) ||
       "Guest Engineer";
 
-    const comment = db.posts.addComment(id, {
+    const newComment = {
+      userId: req.user?.id || undefined,
       name: commenterName,
       text: text.trim(),
-      date: "Just now"
-    });
+      date: new Date().toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric"
+      })
+    };
 
-    if (!comment) {
+    const post = await Blog.findOneAndUpdate(
+      buildIdentifierQuery(id),
+      { $push: { comments: newComment } },
+      { returnDocument: "after", runValidators: true }
+    );
+
+    if (!post) {
       return res.status(404).json({
         success: false,
         message: "Blog post not found."
       });
     }
 
+    const savedComment = post.comments[post.comments.length - 1];
+
     return res.status(201).json({
       success: true,
       message: "Comment added to discussion!",
-      data: comment
+      data: savedComment.toJSON()
     });
   } catch (err) {
     next(err);
@@ -217,20 +344,31 @@ exports.addComment = async (req, res, next) => {
 
 /**
  * @route   DELETE /api/blogs/:id
- * @desc    Delete a blog post
- * @access  Public
+ * @desc    Delete a blog post from MongoDB (author only)
+ * @access  Private (JWT Required)
  */
 exports.deleteBlog = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const deleted = db.posts.delete(id);
+    const post = await Blog.findOne(buildIdentifierQuery(id));
 
-    if (!deleted) {
+    if (!post) {
       return res.status(404).json({
         success: false,
         message: `Blog post with ID '${id}' not found.`
       });
     }
+
+    const isOwner =
+      post.author?.userId && post.author.userId.toString() === req.user.id;
+    if (!isOwner) {
+      return res.status(403).json({
+        success: false,
+        message: "You are not authorized to delete this blog post."
+      });
+    }
+
+    await post.deleteOne();
 
     return res.status(200).json({
       success: true,

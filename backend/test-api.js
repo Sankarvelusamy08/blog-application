@@ -1,10 +1,15 @@
 /**
- * Automated Test Suite for BlogSpace Backend REST APIs
- * Runs through user registration, login, blog creation, retrieval, likes, and comments.
+ * Automated Test Suite for BlogSpace Backend REST APIs (MongoDB + Mongoose)
+ * Tests database connectivity, secure user credentials, JWT auth, blog CRUD,
+ * ownership authorization, likes, and comments.
  */
+
+process.env.USE_MEMORY_DB = process.env.USE_MEMORY_DB || "true";
 
 const http = require("http");
 const app = require("./server");
+const { connectDatabase, disconnectDatabase, getDatabaseStatus } = require("./config/database");
+const { seedDatabase } = require("./storage/seed");
 
 const PORT = 5099; // Test port
 let server;
@@ -24,7 +29,7 @@ function request(options, postData) {
           try {
             const parsed = body ? JSON.parse(body) : null;
             resolve({ status: res.statusCode, headers: res.headers, body: parsed });
-          } catch (e) {
+          } catch (_e) {
             resolve({ status: res.statusCode, headers: res.headers, raw: body });
           }
         });
@@ -42,9 +47,11 @@ function request(options, postData) {
 
 async function runTests() {
   console.log("==========================================");
-  console.log("🧪 Starting BlogSpace REST API Test Suite");
+  console.log("🧪 Starting BlogSpace MongoDB API Test Suite");
   console.log("==========================================\n");
 
+  await connectDatabase();
+  await seedDatabase();
   server = app.listen(PORT);
 
   let passed = 0;
@@ -61,11 +68,19 @@ async function runTests() {
   }
 
   try {
-    // Test 1: API Health Check
-    const resHealth = await request({ path: "/api", method: "GET" });
-    assert(resHealth.status === 200 && resHealth.body?.status === "online", "GET /api - Health & API Info", JSON.stringify(resHealth.body));
+    // Test 1: API Health & Database Connection Status
+    const resHealth = await request({ path: "/api/health", method: "GET" });
+    const dbStatus = getDatabaseStatus();
+    assert(
+      resHealth.status === 200 &&
+        resHealth.body?.status === "healthy" &&
+        resHealth.body?.database?.connected === true &&
+        dbStatus.connected === true,
+      "GET /api/health - MongoDB Connected & Healthy",
+      JSON.stringify(resHealth.body)
+    );
 
-    // Test 2: User Registration
+    // Test 2: User Registration (Password hashed & omitted from response)
     const testEmail = `test_${Date.now()}@test.com`;
     const regPayload = {
       name: "Alex Dev",
@@ -83,7 +98,14 @@ async function runTests() {
       },
       regPayload
     );
-    assert(resReg.status === 201 && resReg.body?.success === true && resReg.body?.token, "POST /api/auth/register - Register New User", JSON.stringify(resReg.body));
+    assert(
+      resReg.status === 201 &&
+        resReg.body?.success === true &&
+        Boolean(resReg.body?.token) &&
+        resReg.body?.user?.password === undefined,
+      "POST /api/auth/register - Register New User & Omit Password",
+      JSON.stringify(resReg.body)
+    );
 
     const authToken = resReg.body?.token;
 
@@ -96,24 +118,31 @@ async function runTests() {
       },
       regPayload
     );
-    assert(resDup.status === 409 && resDup.body?.success === false, "POST /api/auth/register - Duplicate Email Check", JSON.stringify(resDup.body));
+    assert(
+      resDup.status === 409 && resDup.body?.success === false,
+      "POST /api/auth/register - Duplicate Email Check",
+      JSON.stringify(resDup.body)
+    );
 
     // Test 4: User Login with newly created user
-    const loginPayload = {
-      email: testEmail,
-      password: "securePassword123"
-    };
     const resLogin = await request(
       {
         path: "/api/auth/login",
         method: "POST",
         headers: { "Content-Type": "application/json" }
       },
-      loginPayload
+      { email: testEmail, password: "securePassword123" }
     );
-    assert(resLogin.status === 200 && resLogin.body?.success === true && resLogin.body?.user?.email === testEmail, "POST /api/auth/login - Login with Credentials", JSON.stringify(resLogin.body));
+    assert(
+      resLogin.status === 200 &&
+        resLogin.body?.success === true &&
+        resLogin.body?.user?.email === testEmail &&
+        resLogin.body?.user?.password === undefined,
+      "POST /api/auth/login - Login with Hashed Credentials",
+      JSON.stringify(resLogin.body)
+    );
 
-    // Test 5: Default Evaluator Login
+    // Test 5: Default Evaluator Login (Seeded into MongoDB)
     const resDefaultLogin = await request(
       {
         path: "/api/auth/login",
@@ -122,7 +151,12 @@ async function runTests() {
       },
       { email: "sankar@blogspace.dev", password: "password123" }
     );
-    assert(resDefaultLogin.status === 200 && resDefaultLogin.body?.success === true, "POST /api/auth/login - Evaluator Default Account Login", JSON.stringify(resDefaultLogin.body));
+    assert(
+      resDefaultLogin.status === 200 && resDefaultLogin.body?.success === true,
+      "POST /api/auth/login - Seeded Evaluator Account Login",
+      JSON.stringify(resDefaultLogin.body)
+    );
+    const otherToken = resDefaultLogin.body?.token;
 
     // Test 6: Verify Auth Profile with Token (GET /api/auth/me)
     const resMe = await request({
@@ -130,29 +164,55 @@ async function runTests() {
       method: "GET",
       headers: { Authorization: `Bearer ${authToken}` }
     });
-    assert(resMe.status === 200 && resMe.body?.user?.name === "Alex Dev", "GET /api/auth/me - Verify JWT Protected Route", JSON.stringify(resMe.body));
+    assert(
+      resMe.status === 200 &&
+        resMe.body?.user?.name === "Alex Dev" &&
+        resMe.body?.user?.password === undefined,
+      "GET /api/auth/me - Verify JWT Protected Route",
+      JSON.stringify(resMe.body)
+    );
 
-    // Test 7: Get All Blogs
+    // Test 7: Get All Blogs from MongoDB
     const resBlogs = await request({ path: "/api/blogs", method: "GET" });
-    assert(resBlogs.status === 200 && Array.isArray(resBlogs.body?.data) && resBlogs.body?.data.length > 0, "GET /api/blogs - Retrieve Blog Feed", `Found ${resBlogs.body?.count} blogs`);
+    assert(
+      resBlogs.status === 200 &&
+        Array.isArray(resBlogs.body?.data) &&
+        resBlogs.body?.data.length >= 6,
+      "GET /api/blogs - Retrieve Seeded Blogs from MongoDB",
+      `Found ${resBlogs.body?.count} blogs`
+    );
 
-    // Test 8: Create Blog Post
+    // Test 8: Unauthenticated Blog Create Rejected (401)
     const newBlogPayload = {
-      title: "Building Resilient REST APIs with Node.js and Express",
+      title: "Building Resilient REST APIs with MongoDB and Express",
       category: "Web Dev",
-      tags: ["NodeJS", "Express", "REST"],
-      content: `In modern full-stack development, designing modular RESTful APIs is foundational.
+      tags: ["NodeJS", "MongoDB", "Express"],
+      content: `In modern full-stack development, designing modular RESTful APIs with MongoDB is foundational.
 
 ## Key Principles
 1. Resource-based URI hierarchy
-2. Appropriate HTTP status codes (200, 201, 400, 401, 404, 500)
-3. Robust input validation and centralized error handling
-4. Stateless authentication with JWT
-
-This article demonstrates how to bridge high-performance Express backends with modern frontend UI systems.`,
-      coverImage: "https://images.unsplash.com/photo-1555066931-4365d14bab8c?auto=format&fit=crop&w=1200&q=80"
+2. Appropriate HTTP status codes
+3. Mongoose schema validation and centralized error handling
+4. Stateless authentication with JWT`,
+      coverImage:
+        "https://images.unsplash.com/photo-1555066931-4365d14bab8c?auto=format&fit=crop&w=1200&q=80"
     };
 
+    const resUnauthCreate = await request(
+      {
+        path: "/api/blogs",
+        method: "POST",
+        headers: { "Content-Type": "application/json" }
+      },
+      newBlogPayload
+    );
+    assert(
+      resUnauthCreate.status === 401 && resUnauthCreate.body?.success === false,
+      "POST /api/blogs - Reject Unauthenticated Creation (401)",
+      JSON.stringify(resUnauthCreate.body)
+    );
+
+    // Test 9: Authenticated Blog Creation
     const resCreateBlog = await request(
       {
         path: "/api/blogs",
@@ -164,22 +224,47 @@ This article demonstrates how to bridge high-performance Express backends with m
       },
       newBlogPayload
     );
-    assert(resCreateBlog.status === 201 && resCreateBlog.body?.success === true && resCreateBlog.body?.data?.title === newBlogPayload.title, "POST /api/blogs - Create and Publish Story", JSON.stringify(resCreateBlog.body));
+    assert(
+      resCreateBlog.status === 201 &&
+        resCreateBlog.body?.success === true &&
+        resCreateBlog.body?.data?.title === newBlogPayload.title,
+      "POST /api/blogs - Create and Store Story in MongoDB",
+      JSON.stringify(resCreateBlog.body)
+    );
 
     const createdPostId = resCreateBlog.body?.data?.id;
+    const createdPostSlug = resCreateBlog.body?.data?.slug;
 
-    // Test 9: Get Single Blog by ID
-    const resSingleBlog = await request({ path: `/api/blogs/${createdPostId}`, method: "GET" });
-    assert(resSingleBlog.status === 200 && resSingleBlog.body?.data?.id === createdPostId, "GET /api/blogs/:id - Retrieve Story & Increment Views", JSON.stringify(resSingleBlog.body));
+    // Test 10: Get Single Blog by MongoDB ID & Slug
+    const resSingleBlog = await request({
+      path: `/api/blogs/${createdPostId}`,
+      method: "GET"
+    });
+    const resSlugBlog = await request({
+      path: `/api/blogs/${createdPostSlug}`,
+      method: "GET"
+    });
+    assert(
+      resSingleBlog.status === 200 &&
+        resSingleBlog.body?.data?.id === createdPostId &&
+        resSlugBlog.status === 200 &&
+        resSlugBlog.body?.data?.views > resSingleBlog.body?.data?.views,
+      "GET /api/blogs/:id - Retrieve Story by ID/Slug & Increment Views",
+      JSON.stringify(resSingleBlog.body)
+    );
 
-    // Test 10: Like Blog Post
+    // Test 11: Like Blog Post
     const resLike = await request({
       path: `/api/blogs/${createdPostId}/like`,
       method: "POST"
     });
-    assert(resLike.status === 200 && resLike.body?.success === true && resLike.body?.likes >= 1, "POST /api/blogs/:id/like - Like Article", JSON.stringify(resLike.body));
+    assert(
+      resLike.status === 200 && resLike.body?.success === true && resLike.body?.likes >= 1,
+      "POST /api/blogs/:id/like - Like Article in MongoDB",
+      JSON.stringify(resLike.body)
+    );
 
-    // Test 11: Add Comment to Blog Post
+    // Test 12: Add Comment to Blog Post
     const resComment = await request(
       {
         path: `/api/blogs/${createdPostId}/comments`,
@@ -189,16 +274,59 @@ This article demonstrates how to bridge high-performance Express backends with m
           Authorization: `Bearer ${authToken}`
         }
       },
-      { text: "Fantastic architecture overview! Loving the clean code structure." }
+      { text: "Fantastic architecture overview! Loving the MongoDB persistence." }
     );
-    assert(resComment.status === 201 && resComment.body?.success === true, "POST /api/blogs/:id/comments - Add Reader Comment", JSON.stringify(resComment.body));
+    assert(
+      resComment.status === 201 &&
+        resComment.body?.success === true &&
+        resComment.body?.data?.name === "Alex Dev",
+      "POST /api/blogs/:id/comments - Add Authenticated Comment",
+      JSON.stringify(resComment.body)
+    );
 
-    // Test 12: Delete Blog Post
+    // Test 13: Update Blog Post (Owner only)
+    const resUpdate = await request(
+      {
+        path: `/api/blogs/${createdPostId}`,
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`
+        }
+      },
+      { title: "Building Resilient REST APIs with MongoDB, Mongoose & Express" }
+    );
+    assert(
+      resUpdate.status === 200 &&
+        resUpdate.body?.data?.title ===
+          "Building Resilient REST APIs with MongoDB, Mongoose & Express",
+      "PUT /api/blogs/:id - Update Story by Owner",
+      JSON.stringify(resUpdate.body)
+    );
+
+    // Test 14: Cross-User Delete Rejected (403)
+    const resForbiddenDelete = await request({
+      path: `/api/blogs/${createdPostId}`,
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${otherToken}` }
+    });
+    assert(
+      resForbiddenDelete.status === 403 && resForbiddenDelete.body?.success === false,
+      "DELETE /api/blogs/:id - Reject Non-Owner Deletion (403)",
+      JSON.stringify(resForbiddenDelete.body)
+    );
+
+    // Test 15: Delete Blog Post by Owner
     const resDelete = await request({
       path: `/api/blogs/${createdPostId}`,
-      method: "DELETE"
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${authToken}` }
     });
-    assert(resDelete.status === 200 && resDelete.body?.success === true, "DELETE /api/blogs/:id - Delete Story", JSON.stringify(resDelete.body));
+    assert(
+      resDelete.status === 200 && resDelete.body?.success === true,
+      "DELETE /api/blogs/:id - Delete Story by Owner",
+      JSON.stringify(resDelete.body)
+    );
 
     console.log("\n==========================================");
     console.log(`📊 Test Results: ${passed} Passed, ${failed} Failed`);
@@ -211,7 +339,10 @@ This article demonstrates how to bridge high-performance Express backends with m
     console.error("Test Suite Execution Error:", err);
     process.exitCode = 1;
   } finally {
-    server.close();
+    if (server) {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    await disconnectDatabase();
   }
 }
 
