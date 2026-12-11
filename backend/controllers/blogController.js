@@ -44,14 +44,34 @@ function parseTags(tags, category) {
 /**
  * @route   GET /api/blogs
  * @desc    Retrieve all blog posts from MongoDB with optional filters
- * @access  Public
+ * @access  Public (Optional JWT for ?mine=true draft access)
  */
 exports.getAllBlogs = async (req, res, next) => {
   try {
-    const { category, search, author, featured, status } = req.query;
+    const { category, search, author, featured, status, mine } = req.query;
     const filter = {};
 
-    if (status && ["Published", "Draft"].includes(status)) {
+    if (mine === "true" && req.user) {
+      filter.$and = filter.$and || [];
+      filter.$and.push({
+        $or: [
+          { "author.userId": req.user.id },
+          { "author.name": req.user.name }
+        ]
+      });
+      if (status && ["Published", "Draft"].includes(status)) {
+        filter.status = status;
+      }
+    } else if (status && ["Published", "Draft"].includes(status)) {
+      if (status === "Draft") {
+        if (!req.user) {
+          return res.status(401).json({
+            success: false,
+            message: "Authentication required to view drafts."
+          });
+        }
+        filter["author.userId"] = req.user.id;
+      }
       filter.status = status;
     } else {
       filter.status = "Published";
@@ -71,13 +91,16 @@ exports.getAllBlogs = async (req, res, next) => {
 
     if (search && search.trim()) {
       const regex = new RegExp(escapeRegex(search.trim()), "i");
-      filter.$or = [
-        { title: regex },
-        { excerpt: regex },
-        { category: regex },
-        { tags: regex },
-        { "author.name": regex }
-      ];
+      filter.$and = filter.$and || [];
+      filter.$and.push({
+        $or: [
+          { title: regex },
+          { excerpt: regex },
+          { category: regex },
+          { tags: regex },
+          { "author.name": regex }
+        ]
+      });
     }
 
     const posts = await Blog.find(filter).sort({ createdAt: -1 });
@@ -95,25 +118,43 @@ exports.getAllBlogs = async (req, res, next) => {
 /**
  * @route   GET /api/blogs/:id
  * @desc    Retrieve a single blog post by ID, legacyId, or slug & increment views
- * @access  Public
+ * @access  Public (Drafts restricted to owner)
  */
 exports.getBlogById = async (req, res, next) => {
   try {
     const { id } = req.params;
+    const { noView } = req.query;
     const query = buildIdentifierQuery(id);
 
-    const post = await Blog.findOneAndUpdate(
-      query,
-      { $inc: { views: 1 } },
-      { returnDocument: "after" }
-    );
-
-    if (!post) {
+    const existing = await Blog.findOne(query);
+    if (!existing) {
       return res.status(404).json({
         success: false,
         message: `Blog story not found with identifier '${id}'.`
       });
     }
+
+    if (existing.status === "Draft") {
+      const isOwner =
+        req.user &&
+        existing.author?.userId &&
+        existing.author.userId.toString() === req.user.id;
+      if (!isOwner) {
+        return res.status(403).json({
+          success: false,
+          message: "You are not authorized to view this draft."
+        });
+      }
+    }
+
+    const post =
+      noView === "true"
+        ? existing
+        : await Blog.findByIdAndUpdate(
+            existing._id,
+            { $inc: { views: 1 } },
+            { returnDocument: "after" }
+          );
 
     return res.status(200).json({
       success: true,
@@ -234,6 +275,10 @@ exports.updateBlog = async (req, res, next) => {
       post.content = content.trim();
       const words = post.content.split(/\s+/).filter(Boolean).length;
       post.readTime = `${Math.max(1, Math.ceil(words / 200))} min read`;
+      if (excerpt === undefined) {
+        const plain = post.content.replace(/[#*`>]/g, "").replace(/\s+/g, " ").trim();
+        post.excerpt = plain.length > 160 ? `${plain.substring(0, 157)}...` : plain;
+      }
     }
     if (category !== undefined) post.category = category.trim() || post.category;
     if (tags !== undefined) post.tags = parseTags(tags, post.category);

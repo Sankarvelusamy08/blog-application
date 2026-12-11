@@ -159,6 +159,12 @@
         if (filters.featured) {
           queryParams.append("featured", "true");
         }
+        if (filters.status) {
+          queryParams.append("status", filters.status);
+        }
+        if (filters.mine) {
+          queryParams.append("mine", "true");
+        }
 
         const qs = queryParams.toString();
         const endpoint = `/blogs${qs ? `?${qs}` : ""}`;
@@ -166,8 +172,9 @@
       },
 
       // GET /api/blogs/:id
-      async getById(id) {
-        return await BlogAPI.request(`/blogs/${encodeURIComponent(id)}`, {
+      async getById(id, options = {}) {
+        const qs = options.noView ? "?noView=true" : "";
+        return await BlogAPI.request(`/blogs/${encodeURIComponent(id)}${qs}`, {
           method: "GET"
         });
       },

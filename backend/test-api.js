@@ -304,7 +304,78 @@ async function runTests() {
       JSON.stringify(resUpdate.body)
     );
 
-    // Test 14: Cross-User Delete Rejected (403)
+    // Test 14: Search & Category Filters
+    const resFiltered = await request({
+      path: "/api/blogs?category=Web%20Dev&search=MongoDB",
+      method: "GET"
+    });
+    assert(
+      resFiltered.status === 200 &&
+        Array.isArray(resFiltered.body?.data) &&
+        resFiltered.body?.data.some((p) => p.id === createdPostId),
+      "GET /api/blogs?category=...&search=... - Filter & Search Blogs",
+      JSON.stringify(resFiltered.body)
+    );
+
+    // Test 15: Draft Creation, ?mine=true, ?noView=true, and PATCH Update
+    const resDraft = await request(
+      {
+        path: "/api/blogs",
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`
+        }
+      },
+      {
+        title: "Draft Architecture Notes",
+        category: "Technology",
+        content: "Internal draft content before publishing.",
+        status: "Draft"
+      }
+    );
+    const draftId = resDraft.body?.data?.id;
+    const resPublicList = await request({ path: "/api/blogs", method: "GET" });
+    const resMineList = await request({
+      path: "/api/blogs?mine=true",
+      method: "GET",
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    const resNoView = await request({
+      path: `/api/blogs/${draftId}?noView=true`,
+      method: "GET",
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    const resPatchDraft = await request(
+      {
+        path: `/api/blogs/${draftId}`,
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`
+        }
+      },
+      { status: "Published" }
+    );
+    await request({
+      path: `/api/blogs/${draftId}`,
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert(
+      resDraft.status === 201 &&
+        resDraft.body?.data?.status === "Draft" &&
+        !resPublicList.body?.data?.some((p) => p.id === draftId) &&
+        resMineList.body?.data?.some((p) => p.id === draftId) &&
+        resNoView.status === 200 &&
+        resNoView.body?.data?.views === 1 &&
+        resPatchDraft.status === 200 &&
+        resPatchDraft.body?.data?.status === "Published",
+      "POST/GET/PATCH Draft Workflow (?mine=true, ?noView=true, PATCH)",
+      JSON.stringify({ draftId, views: resNoView.body?.data?.views })
+    );
+
+    // Test 16: Cross-User Delete Rejected (403)
     const resForbiddenDelete = await request({
       path: `/api/blogs/${createdPostId}`,
       method: "DELETE",

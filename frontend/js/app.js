@@ -556,9 +556,12 @@ function setupNavbar() {
 // 7. Home Page Controller (index.html)
 // ==========================================
 function initHomePage() {
-  let posts = [];
+  let allPosts = [];
+  let visiblePosts = [];
   let currentCategory = "All";
   let searchKeyword = "";
+  let searchDebounceTimer = null;
+  let activeRequestId = 0;
 
   const featuredCardWrap = document.getElementById("featuredPostContainer");
   const heroSpotlightCard = document.getElementById("heroSpotlightCard");
@@ -566,6 +569,7 @@ function initHomePage() {
   const categoryPillsContainer = document.getElementById("categoryFilters");
   const searchInput = document.getElementById("homeSearchInput");
   const searchSubmitBtn = document.getElementById("searchSubmitBtn");
+  const activeFiltersBar = document.getElementById("activeFiltersBar");
 
   if (postsGrid) {
     postsGrid.innerHTML = `
@@ -575,9 +579,9 @@ function initHomePage() {
     `;
   }
 
-  function renderHeroSpotlight(allPosts) {
-    if (!heroSpotlightCard || !allPosts || allPosts.length === 0) return;
-    const spotlight = allPosts.find((p) => p.featured) || allPosts[0];
+  function renderHeroSpotlight(postsList) {
+    if (!heroSpotlightCard || !postsList || postsList.length === 0) return;
+    const spotlight = postsList.find((p) => p.featured) || postsList[0];
     const postKey = encodeURIComponent(spotlight.id || spotlight.slug);
     const coverImg = sanitizeUrl(
       spotlight.coverImage,
@@ -610,35 +614,103 @@ function initHomePage() {
     `;
   }
 
-  // Fetch live articles from MongoDB via REST API
-  if (window.BlogAPI) {
-    BlogAPI.blogs
-      .getAll()
-      .then((res) => {
-        if (res.success && Array.isArray(res.data)) {
-          posts = res.data;
-          Storage.savePosts(posts);
-          renderHeroSpotlight(posts);
-          filterAndRender();
-        } else if (res.offline) {
-          posts = Storage.getPosts();
-          renderHeroSpotlight(posts);
-          filterAndRender();
-        } else {
-          showToast(res.message || "Failed to load blogs from database", "error");
-          posts = [];
-          filterAndRender();
-        }
-      })
-      .catch(() => {
-        posts = Storage.getPosts();
-        renderHeroSpotlight(posts);
-        filterAndRender();
+  function applyLocalFilter(sourcePosts) {
+    return sourcePosts.filter((p) => {
+      const matchCat =
+        currentCategory === "All" ||
+        (p.category || "").toLowerCase() === currentCategory.toLowerCase();
+      const q = searchKeyword.toLowerCase();
+      const matchSearch =
+        !q ||
+        (p.title || "").toLowerCase().includes(q) ||
+        (p.excerpt || "").toLowerCase().includes(q) ||
+        (p.author?.name || "").toLowerCase().includes(q) ||
+        (Array.isArray(p.tags) && p.tags.some((t) => t.toLowerCase().includes(q)));
+      return matchCat && matchSearch;
+    });
+  }
+
+  function renderActiveFiltersBar(count) {
+    if (!activeFiltersBar) return;
+    const isFiltering = currentCategory !== "All" || Boolean(searchKeyword);
+    if (!isFiltering) {
+      activeFiltersBar.style.display = "none";
+      activeFiltersBar.innerHTML = "";
+      return;
+    }
+
+    const parts = [];
+    if (currentCategory !== "All") {
+      parts.push(`<span class="badge badge-cyan">Category: ${escapeHtml(currentCategory)}</span>`);
+    }
+    if (searchKeyword) {
+      parts.push(`<span class="badge badge-pink">Search: "${escapeHtml(searchKeyword)}"</span>`);
+    }
+
+    activeFiltersBar.style.display = "flex";
+    activeFiltersBar.innerHTML = `
+      <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+        <span style="font-size: 0.875rem; color: var(--text-muted);">Showing <strong>${count}</strong> matching ${count === 1 ? "story" : "stories"}</span>
+        ${parts.join("")}
+      </div>
+      <button type="button" class="btn btn-secondary btn-sm" id="resetFiltersBtn">Clear Filters</button>
+    `;
+
+    const resetBtn = document.getElementById("resetFiltersBtn");
+    if (resetBtn) {
+      resetBtn.addEventListener("click", () => {
+        currentCategory = "All";
+        searchKeyword = "";
+        if (searchInput) searchInput.value = "";
+        document.querySelectorAll(".category-btn").forEach((b) => {
+          b.classList.toggle("active", b.getAttribute("data-cat") === "All");
+        });
+        fetchAndRenderBlogs();
       });
-  } else {
-    posts = Storage.getPosts();
-    renderHeroSpotlight(posts);
-    filterAndRender();
+    }
+  }
+
+  function fetchAndRenderBlogs() {
+    const reqId = ++activeRequestId;
+    const filters = {};
+    if (currentCategory !== "All") filters.category = currentCategory;
+    if (searchKeyword) filters.search = searchKeyword;
+
+    if (window.BlogAPI) {
+      BlogAPI.blogs
+        .getAll(filters)
+        .then((res) => {
+          if (reqId !== activeRequestId) return;
+          if (res.success && Array.isArray(res.data)) {
+            visiblePosts = res.data;
+            if (currentCategory === "All" && !searchKeyword) {
+              allPosts = res.data;
+              Storage.savePosts(allPosts);
+              renderHeroSpotlight(allPosts);
+            } else if (allPosts.length === 0 && res.data.length > 0) {
+              renderHeroSpotlight(res.data);
+            }
+            renderBlogs(visiblePosts);
+          } else if (res.offline) {
+            if (allPosts.length === 0) allPosts = Storage.getPosts();
+            renderHeroSpotlight(allPosts);
+            renderBlogs(applyLocalFilter(allPosts));
+          } else {
+            showToast(res.message || "Failed to load blogs from database", "error");
+            renderBlogs([]);
+          }
+        })
+        .catch(() => {
+          if (reqId !== activeRequestId) return;
+          if (allPosts.length === 0) allPosts = Storage.getPosts();
+          renderHeroSpotlight(allPosts);
+          renderBlogs(applyLocalFilter(allPosts));
+        });
+    } else {
+      if (allPosts.length === 0) allPosts = Storage.getPosts();
+      renderHeroSpotlight(allPosts);
+      renderBlogs(applyLocalFilter(allPosts));
+    }
   }
 
   // Render Category Filter buttons
@@ -660,45 +732,50 @@ function initHomePage() {
       document.querySelectorAll(".category-btn").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       currentCategory = btn.getAttribute("data-cat");
-      filterAndRender();
+      fetchAndRenderBlogs();
     });
   }
 
-  // Search Input & Button listeners
+  // Search Input & Button listeners (debounced database query + Enter/Click immediate)
   if (searchInput) {
     searchInput.addEventListener("input", (e) => {
-      searchKeyword = e.target.value.toLowerCase().trim();
-      filterAndRender();
+      searchKeyword = e.target.value.trim();
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = setTimeout(() => {
+        fetchAndRenderBlogs();
+      }, 240);
+    });
+
+    searchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        clearTimeout(searchDebounceTimer);
+        searchKeyword = searchInput.value.trim();
+        fetchAndRenderBlogs();
+        if (postsGrid) {
+          postsGrid.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      }
     });
   }
 
   if (searchSubmitBtn && searchInput) {
     searchSubmitBtn.addEventListener("click", () => {
-      searchKeyword = searchInput.value.toLowerCase().trim();
-      filterAndRender();
+      clearTimeout(searchDebounceTimer);
+      searchKeyword = searchInput.value.trim();
+      fetchAndRenderBlogs();
       if (postsGrid) {
         postsGrid.scrollIntoView({ behavior: "smooth", block: "start" });
       }
     });
   }
 
-  function filterAndRender() {
-    const filtered = posts.filter((p) => {
-      const matchCat =
-        currentCategory === "All" ||
-        (p.category || "").toLowerCase() === currentCategory.toLowerCase();
-      const matchSearch =
-        !searchKeyword ||
-        (p.title || "").toLowerCase().includes(searchKeyword) ||
-        (p.excerpt || "").toLowerCase().includes(searchKeyword) ||
-        (p.author?.name || "").toLowerCase().includes(searchKeyword) ||
-        (Array.isArray(p.tags) && p.tags.some((t) => t.toLowerCase().includes(searchKeyword)));
-      return matchCat && matchSearch;
-    });
+  function renderBlogs(filtered) {
+    renderActiveFiltersBar(filtered.length);
 
     // Render Editorial Featured Post (when on All and not searching)
     if (featuredCardWrap) {
-      const featured = posts.find((p) => p.featured) || posts[0];
+      const featured = allPosts.find((p) => p.featured) || allPosts[0];
       if (featured && currentCategory === "All" && !searchKeyword) {
         const featuredKey = encodeURIComponent(featured.id || featured.slug);
         const coverImg = sanitizeUrl(
@@ -812,6 +889,8 @@ function initHomePage() {
         .join("");
     }
   }
+
+  fetchAndRenderBlogs();
 }
 
 // Global Like Handler
@@ -867,12 +946,17 @@ function initDashboardPage() {
     greetingEl.textContent = `Welcome back, ${user.name.split(" ")[0]} 👋`;
   }
 
+  const dashSearchInput = document.getElementById("dashSearchInput");
+  const dashCategoryFilter = document.getElementById("dashCategoryFilter");
+  let allUserPosts = [];
+
   function renderMetricsAndTable(posts) {
     const userPosts = posts.filter(
       (p) =>
         (p.author?.userId && user.id && p.author.userId === user.id) ||
         (p.author?.name && p.author.name === user.name)
     );
+    allUserPosts = userPosts;
 
     const totalPostsCount = userPosts.length;
     const totalViewsCount = userPosts.reduce((acc, curr) => acc + (curr.views || 0), 0);
@@ -892,9 +976,26 @@ function initDashboardPage() {
     if (statTotalLikes) statTotalLikes.textContent = totalLikesCount.toLocaleString();
     if (statTotalComments) statTotalComments.textContent = totalCommentsCount;
 
+    renderTableRows(userPosts);
+  }
+
+  function renderTableRows(sourcePosts) {
+    const query = dashSearchInput ? dashSearchInput.value.trim().toLowerCase() : "";
+    const cat = dashCategoryFilter ? dashCategoryFilter.value : "All";
+
+    const filteredPosts = sourcePosts.filter((p) => {
+      const matchCat = cat === "All" || (p.category || "").toLowerCase() === cat.toLowerCase();
+      const matchQuery =
+        !query ||
+        (p.title || "").toLowerCase().includes(query) ||
+        (p.category || "").toLowerCase().includes(query) ||
+        (Array.isArray(p.tags) && p.tags.some((t) => t.toLowerCase().includes(query)));
+      return matchCat && matchQuery;
+    });
+
     const tableBody = document.getElementById("dashboardPostsTableBody");
     if (tableBody) {
-      if (userPosts.length === 0) {
+      if (allUserPosts.length === 0) {
         tableBody.innerHTML = `
           <tr>
             <td colspan="6" class="empty-state">
@@ -907,13 +1008,28 @@ function initDashboardPage() {
         return;
       }
 
-      tableBody.innerHTML = userPosts
+      if (filteredPosts.length === 0) {
+        tableBody.innerHTML = `
+          <tr>
+            <td colspan="6" class="empty-state">
+              <div class="empty-state-icon">🔍</div>
+              <h4>No stories match your filter</h4>
+            </td>
+          </tr>
+        `;
+        return;
+      }
+
+      tableBody.innerHTML = filteredPosts
         .map((post) => {
           const postKey = encodeURIComponent(post.id || post.slug);
           const coverImg = sanitizeUrl(
             post.coverImage,
             "https://images.unsplash.com/photo-1555066931-4365d14bab8c?auto=format&fit=crop&w=1200&q=80"
           );
+          const isDraft = post.status === "Draft";
+          const statusClass = isDraft ? "badge-pink" : "badge-emerald";
+
           return `
         <tr id="row-${escapeHtml(post.id)}">
           <td>
@@ -926,7 +1042,7 @@ function initDashboardPage() {
             </div>
           </td>
           <td>
-            <span class="badge badge-emerald" style="font-size: 0.7rem; padding: 0.2rem 0.6rem;">${escapeHtml(post.status || "Published")}</span>
+            <span class="badge ${statusClass}" style="font-size: 0.7rem; padding: 0.2rem 0.6rem;">${escapeHtml(post.status || "Published")}</span>
           </td>
           <td style="color: var(--text-muted); font-size: 0.875rem;">${escapeHtml(post.publishedAt)}</td>
           <td><strong>${(post.views || 0).toLocaleString()}</strong></td>
@@ -935,6 +1051,9 @@ function initDashboardPage() {
             <div class="action-buttons">
               <a href="post.html?id=${postKey}" class="btn btn-secondary btn-sm" title="View Story">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+              </a>
+              <a href="create-blog.html?edit=${postKey}" class="btn btn-secondary btn-sm" title="Edit Story">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
               </a>
               <button class="btn btn-danger btn-sm" onclick="handleDeletePost('${escapeHtml(post.id)}')" title="Delete Story">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
@@ -948,13 +1067,19 @@ function initDashboardPage() {
     }
   }
 
-  // Live fetch from MongoDB REST API
+  if (dashSearchInput) {
+    dashSearchInput.addEventListener("input", () => renderTableRows(allUserPosts));
+  }
+  if (dashCategoryFilter) {
+    dashCategoryFilter.addEventListener("change", () => renderTableRows(allUserPosts));
+  }
+
+  // Live fetch from MongoDB REST API (includes Published and Draft stories owned by user)
   if (window.BlogAPI) {
     BlogAPI.blogs
-      .getAll()
+      .getAll({ mine: true })
       .then((res) => {
         if (res.success && Array.isArray(res.data)) {
-          Storage.savePosts(res.data);
           renderMetricsAndTable(res.data);
         } else if (res.offline) {
           renderMetricsAndTable(Storage.getPosts());
@@ -995,17 +1120,24 @@ window.handleDeletePost = async function (postId) {
 };
 
 // ==========================================
-// 9. Create Blog Controller (create-blog.html)
+// 9. Create & Edit Blog Controller (create-blog.html)
 // ==========================================
 function initCreateBlogPage() {
   const user = Storage.getUser();
   if (!user) {
-    showToast("Please sign in to publish stories", "error");
-    setTimeout(() => window.location.href = "login.html", 1000);
+    showToast("Please sign in to publish or edit stories", "error");
+    setTimeout(() => (window.location.href = "login.html"), 1000);
     return;
   }
 
+  const params = new URLSearchParams(window.location.search);
+  const editId = params.get("edit");
+  const isEditMode = Boolean(editId);
+
   const form = document.getElementById("createBlogForm");
+  const titleInput = document.getElementById("blogTitleInput");
+  const categorySelect = document.getElementById("blogCategorySelect");
+  const tagsInput = document.getElementById("blogTagsInput");
   const coverUrlInput = document.getElementById("coverUrlInput");
   const imagePreview = document.getElementById("imagePreview");
   const contentInput = document.getElementById("blogContentInput");
@@ -1015,28 +1147,102 @@ function initCreateBlogPage() {
   const livePreviewArea = document.getElementById("livePreviewArea");
   const wordCountEl = document.getElementById("wordCount");
   const readTimeEstEl = document.getElementById("readTimeEst");
+  const editorPageTitle = document.getElementById("editorPageTitle");
+  const editorPageSubtitle = document.getElementById("editorPageSubtitle");
+  const publishBtn = document.getElementById("publishBtn");
+  const publishBtnLabel = document.getElementById("publishBtnLabel");
+  const saveDraftBtn = document.getElementById("saveDraftBtn");
+
+  function updateWordStats() {
+    if (!contentInput || !wordCountEl || !readTimeEstEl) return;
+    const text = contentInput.value.trim();
+    const words = text ? text.split(/\s+/).filter(Boolean).length : 0;
+    const minutes = Math.max(1, Math.ceil(words / 200));
+    wordCountEl.textContent = words;
+    readTimeEstEl.textContent = `${minutes} min`;
+  }
+
+  function updateCoverPreview(url) {
+    if (!imagePreview) return;
+    const trimmed = (url || "").trim();
+    if (trimmed) {
+      imagePreview.innerHTML = `<img src="${escapeHtml(trimmed)}" alt="Cover Preview" onerror="this.onerror=null; this.parentElement.innerHTML='<span class=\\'preview-placeholder\\'>Failed to load image preview</span>'" />`;
+    } else {
+      imagePreview.innerHTML = `<span class="preview-placeholder">Image preview will appear here</span>`;
+    }
+  }
 
   // Word count & read time live updates
-  if (contentInput && wordCountEl && readTimeEstEl) {
-    contentInput.addEventListener("input", () => {
-      const text = contentInput.value.trim();
-      const words = text ? text.split(/\s+/).filter(Boolean).length : 0;
-      const minutes = Math.max(1, Math.ceil(words / 200));
-      wordCountEl.textContent = words;
-      readTimeEstEl.textContent = `${minutes} min`;
-    });
+  if (contentInput) {
+    contentInput.addEventListener("input", updateWordStats);
   }
 
   // Cover image real-time preview
-  if (coverUrlInput && imagePreview) {
+  if (coverUrlInput) {
     coverUrlInput.addEventListener("input", (e) => {
-      const url = e.target.value.trim();
-      if (url) {
-        imagePreview.innerHTML = `<img src="${url}" alt="Cover Preview" onerror="this.onerror=null; this.parentElement.innerHTML='<span class=\\'preview-placeholder\\'>Failed to load image preview</span>'" />`;
-      } else {
-        imagePreview.innerHTML = `<span class="preview-placeholder">Image preview will appear here</span>`;
-      }
+      updateCoverPreview(e.target.value);
     });
+  }
+
+  // Prefill editor when in Edit Mode (?edit=<id>)
+  if (isEditMode) {
+    document.title = "Edit Story - BlogSpace";
+    if (editorPageTitle) {
+      editorPageTitle.innerHTML = `Edit <span class="gradient-text">Engineering Story</span>`;
+    }
+    if (editorPageSubtitle) {
+      editorPageSubtitle.textContent =
+        "Update your article content, tags, or publishing status in MongoDB.";
+    }
+    if (publishBtnLabel) {
+      publishBtnLabel.textContent = "Update & Publish";
+    }
+
+    const populateFields = (post) => {
+      if (titleInput) titleInput.value = post.title || "";
+      if (categorySelect && post.category) categorySelect.value = post.category;
+      if (tagsInput) {
+        tagsInput.value = Array.isArray(post.tags) ? post.tags.join(", ") : "";
+      }
+      if (coverUrlInput && post.coverImage) {
+        coverUrlInput.value = post.coverImage;
+        updateCoverPreview(post.coverImage);
+      }
+      if (contentInput) {
+        contentInput.value = post.content || "";
+        updateWordStats();
+      }
+    };
+
+    if (window.BlogAPI) {
+      BlogAPI.blogs
+        .getById(editId, { noView: true })
+        .then((res) => {
+          if (res.success && res.data) {
+            const post = res.data;
+            const isOwner =
+              (post.author?.userId && user.id && post.author.userId === user.id) ||
+              (post.author?.name && post.author.name === user.name);
+            if (!isOwner) {
+              showToast("You are not authorized to edit this story.", "error");
+              setTimeout(() => (window.location.href = "dashboard.html"), 1000);
+              return;
+            }
+            populateFields(post);
+          } else if (res.offline) {
+            const cached = Storage.getPosts().find(
+              (p) => p.id === editId || p.slug === editId
+            );
+            if (cached) populateFields(cached);
+          } else {
+            showToast(res.message || "Could not load story for editing.", "error");
+            setTimeout(() => (window.location.href = "dashboard.html"), 1100);
+          }
+        })
+        .catch(() => {
+          showToast("Failed to load story for editing.", "error");
+        });
+    }
   }
 
   // Tab switching
@@ -1054,8 +1260,9 @@ function initCreateBlogPage() {
       editorArea.style.display = "none";
       livePreviewArea.style.display = "block";
 
-      const title = document.getElementById("blogTitleInput").value || "Untitled Story";
-      const rawBody = contentInput.value || "Draft content will render here in real-time...";
+      const title = (titleInput && titleInput.value) || "Untitled Story";
+      const rawBody =
+        (contentInput && contentInput.value) || "Draft content will render here in real-time...";
       const formattedHtml = renderMarkdown(rawBody);
 
       livePreviewArea.innerHTML = `
@@ -1082,74 +1289,100 @@ function initCreateBlogPage() {
     contentInput.dispatchEvent(new Event("input"));
   };
 
-  // Form submit
-  if (form) {
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
+  async function submitStory(targetStatus) {
+    const title = titleInput ? titleInput.value.trim() : "";
+    const category = categorySelect ? categorySelect.value : "Web Dev";
+    const tagsRaw = tagsInput ? tagsInput.value : "";
+    const coverImage =
+      (coverUrlInput && coverUrlInput.value.trim()) ||
+      "https://images.unsplash.com/photo-1555066931-4365d14bab8c?auto=format&fit=crop&w=1200&q=80";
+    const content = contentInput ? contentInput.value.trim() : "";
 
-      const title = document.getElementById("blogTitleInput").value.trim();
-      const category = document.getElementById("blogCategorySelect").value;
-      const tagsRaw = document.getElementById("blogTagsInput").value;
-      const coverImage =
-        coverUrlInput.value.trim() ||
-        "https://images.unsplash.com/photo-1555066931-4365d14bab8c?auto=format&fit=crop&w=1200&q=80";
-      const content = contentInput.value.trim();
+    if (!title || !content) {
+      showToast("Please provide both headline and story body", "error");
+      return;
+    }
 
-      if (!title || !content) {
-        showToast("Please provide both headline and story body", "error");
-        return;
-      }
+    const tags = tagsRaw
+      ? tagsRaw
+          .split(",")
+          .map((t) => t.trim().replace(/^#/, ""))
+          .filter(Boolean)
+      : [category];
+    const readMinutes = Math.max(1, Math.ceil(content.split(/\s+/).length / 200));
 
-      const tags = tagsRaw
-        ? tagsRaw
-            .split(",")
-            .map((t) => t.trim().replace(/^#/, ""))
-            .filter(Boolean)
-        : [category];
-      const readMinutes = Math.max(1, Math.ceil(content.split(/\s+/).length / 200));
+    const origBtnHtml = publishBtn ? publishBtn.innerHTML : "";
+    const origDraftText = saveDraftBtn ? saveDraftBtn.textContent : "";
+    if (publishBtn) {
+      publishBtn.disabled = true;
+      publishBtn.innerHTML = `<span>${isEditMode ? "Saving Changes..." : "Publishing to Database..."}</span>`;
+    }
+    if (saveDraftBtn) {
+      saveDraftBtn.disabled = true;
+    }
 
-      const submitBtn = form.querySelector("button[type='submit']");
-      const origBtnHtml = submitBtn ? submitBtn.innerHTML : "";
-      if (submitBtn) {
-        submitBtn.disabled = true;
-        submitBtn.innerHTML = `<span>Publishing to Database...</span>`;
-      }
+    const postPayload = {
+      title,
+      content,
+      category,
+      tags,
+      coverImage,
+      status: targetStatus
+    };
 
-      const postPayload = {
-        title,
-        content,
-        category,
-        tags,
-        coverImage
-      };
+    let savedPost = null;
 
-      let createdPost = null;
+    if (window.BlogAPI) {
+      try {
+        const res = isEditMode
+          ? await BlogAPI.blogs.update(editId, postPayload)
+          : await BlogAPI.blogs.create(postPayload);
 
-      if (window.BlogAPI) {
-        try {
-          const res = await BlogAPI.blogs.create(postPayload);
-          if (res.success && res.data) {
-            createdPost = res.data;
-          } else if (!res.offline) {
-            showToast(res.message || "Could not publish story.", "error");
-            if (submitBtn) {
-              submitBtn.disabled = false;
-              submitBtn.innerHTML = origBtnHtml;
-            }
-            if (res.status === 401) {
-              setTimeout(() => {
-                window.location.href = "login.html";
-              }, 1100);
-            }
-            return;
+        if (res.success && res.data) {
+          savedPost = res.data;
+        } else if (!res.offline) {
+          showToast(res.message || "Could not save story.", "error");
+          if (publishBtn) {
+            publishBtn.disabled = false;
+            publishBtn.innerHTML = origBtnHtml;
           }
-        } catch (apiErr) {
-          console.warn("API publish failed, falling back to local:", apiErr);
+          if (saveDraftBtn) {
+            saveDraftBtn.disabled = false;
+            saveDraftBtn.textContent = origDraftText;
+          }
+          if (res.status === 401) {
+            setTimeout(() => {
+              window.location.href = "login.html";
+            }, 1100);
+          }
+          return;
+        }
+      } catch (apiErr) {
+        console.warn("API save failed, falling back to local:", apiErr);
+      }
+    }
+
+    if (!savedPost) {
+      const posts = Storage.getPosts();
+      if (isEditMode) {
+        const idx = posts.findIndex((p) => p.id === editId || p.slug === editId);
+        if (idx !== -1) {
+          posts[idx] = {
+            ...posts[idx],
+            title,
+            content,
+            category,
+            tags,
+            coverImage,
+            status: targetStatus,
+            readTime: `${readMinutes} min read`,
+            excerpt: content.substring(0, 160).replace(/[#*`]/g, "") + "..."
+          };
+          savedPost = posts[idx];
         }
       }
-
-      if (!createdPost) {
-        createdPost = {
+      if (!savedPost) {
+        savedPost = {
           id: "post-" + Date.now(),
           title,
           slug: title.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
@@ -1172,20 +1405,41 @@ function initCreateBlogPage() {
           readTime: `${readMinutes} min read`,
           views: 1,
           likes: 0,
-          status: "Published",
+          status: targetStatus,
           comments: [],
           featured: false
         };
+        posts.unshift(savedPost);
       }
-
-      const posts = Storage.getPosts();
-      posts.unshift(createdPost);
       Storage.savePosts(posts);
+    }
 
-      showToast("🎉 Story published to MongoDB!", "success");
+    if (targetStatus === "Draft") {
+      showToast("📝 Draft saved to MongoDB!", "success");
       setTimeout(() => {
-        window.location.href = `post.html?id=${encodeURIComponent(createdPost.id || createdPost.slug)}`;
+        window.location.href = "dashboard.html";
+      }, 750);
+    } else {
+      showToast(
+        isEditMode ? "✅ Story updated in MongoDB!" : "🎉 Story published to MongoDB!",
+        "success"
+      );
+      setTimeout(() => {
+        window.location.href = `post.html?id=${encodeURIComponent(savedPost.id || savedPost.slug)}`;
       }, 800);
+    }
+  }
+
+  if (form) {
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      await submitStory("Published");
+    });
+  }
+
+  if (saveDraftBtn) {
+    saveDraftBtn.addEventListener("click", async () => {
+      await submitStory("Draft");
     });
   }
 }
@@ -1378,7 +1632,8 @@ function initPostDetailPage() {
           </button>
           ${
             isOwner
-              ? `<button class="btn btn-danger btn-sm" id="deleteDetailPostBtn">Delete Story</button>`
+              ? `<a href="create-blog.html?edit=${encodeURIComponent(post.id || post.slug)}" class="btn btn-secondary btn-sm">Edit Story</a>
+                 <button class="btn btn-danger btn-sm" id="deleteDetailPostBtn">Delete Story</button>`
               : ""
           }
         </div>

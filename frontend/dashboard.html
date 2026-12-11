@@ -125,7 +125,16 @@
             <p style="color: var(--text-muted); font-size: 0.875rem; margin-top: 0.2rem;">Live articles and analytics synced with MongoDB</p>
           </div>
 
-          <div style="display: flex; gap: 0.5rem;">
+          <div style="display: flex; gap: 0.65rem; flex-wrap: wrap; align-items: center;">
+            <input type="text" id="dashSearchInput" class="form-input" placeholder="Filter your stories..." style="width: 210px; padding: 0.45rem 0.85rem; font-size: 0.85rem;" aria-label="Search your stories" />
+            <select id="dashCategoryFilter" class="form-input" style="width: auto; padding: 0.45rem 0.85rem; font-size: 0.85rem;" aria-label="Filter by category">
+              <option value="All">All Topics</option>
+              <option value="Web Dev">Web Dev</option>
+              <option value="AI & ML">AI & ML</option>
+              <option value="Design">Design</option>
+              <option value="Technology">Technology</option>
+              <option value="Productivity">Productivity</option>
+            </select>
             <a href="index.html" class="btn btn-secondary btn-sm">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
               View Public Blog
