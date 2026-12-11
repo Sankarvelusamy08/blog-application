@@ -108,6 +108,7 @@ async function runTests() {
     );
 
     const authToken = resReg.body?.token;
+    const authUserId = resReg.body?.user?.id;
 
     // Test 3: Duplicate Registration Validation (Should fail with 409)
     const resDup = await request(
@@ -375,7 +376,82 @@ async function runTests() {
       JSON.stringify({ draftId, views: resNoView.body?.data?.views })
     );
 
-    // Test 16: Cross-User Delete Rejected (403)
+    // Test 16: Protected Dashboard & User-Scoped Blogs Routes
+    const resUnauthMy = await request({ path: "/api/blogs/my", method: "GET" });
+    const resUnauthDash = await request({ path: "/api/dashboard", method: "GET" });
+    const resUnauthMineQuery = await request({ path: "/api/blogs?mine=true", method: "GET" });
+    const resMyBlogs = await request({
+      path: "/api/blogs/my",
+      method: "GET",
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    const resDashboard = await request({
+      path: "/api/dashboard",
+      method: "GET",
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert(
+      resUnauthMy.status === 401 &&
+        resUnauthDash.status === 401 &&
+        resUnauthMineQuery.status === 401 &&
+        resMyBlogs.status === 200 &&
+        resMyBlogs.body?.data?.length === 1 &&
+        resMyBlogs.body?.data?.every((p) => p.author?.userId === authUserId) &&
+        resDashboard.status === 200 &&
+        resDashboard.body?.stats?.totalPosts === 1 &&
+        resDashboard.body?.user?.id === authUserId,
+      "GET /api/blogs/my & /api/dashboard - Protect Private Routes & Return Only User Blogs",
+      JSON.stringify({
+        unauth: [resUnauthMy.status, resUnauthDash.status, resUnauthMineQuery.status],
+        myCount: resMyBlogs.body?.data?.length
+      })
+    );
+
+    // Test 17: Update User Profile (PUT /api/auth/me) & Sync Author Info
+    const resUpdateProfile = await request(
+      {
+        path: "/api/auth/me",
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`
+        }
+      },
+      {
+        name: "Alex Architect",
+        role: "Staff Platform Engineer",
+        bio: "Designing secure distributed blogging platforms."
+      }
+    );
+    const resPostAfterProfile = await request({
+      path: `/api/blogs/${createdPostId}?noView=true`,
+      method: "GET"
+    });
+    assert(
+      resUpdateProfile.status === 200 &&
+        resUpdateProfile.body?.user?.name === "Alex Architect" &&
+        resUpdateProfile.body?.user?.role === "Staff Platform Engineer" &&
+        resPostAfterProfile.body?.data?.author?.name === "Alex Architect",
+      "PUT /api/auth/me - Update User Profile & Sync Author Attribution",
+      JSON.stringify(resUpdateProfile.body)
+    );
+
+    // Test 18: Logout Endpoint (POST /api/auth/logout)
+    const resUnauthLogout = await request({ path: "/api/auth/logout", method: "POST" });
+    const resLogout = await request({
+      path: "/api/auth/logout",
+      method: "POST",
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert(
+      resUnauthLogout.status === 401 &&
+        resLogout.status === 200 &&
+        resLogout.body?.success === true,
+      "POST /api/auth/logout - Protected Logout Confirmation",
+      JSON.stringify(resLogout.body)
+    );
+
+    // Test 19: Cross-User Delete Rejected (403)
     const resForbiddenDelete = await request({
       path: `/api/blogs/${createdPostId}`,
       method: "DELETE",

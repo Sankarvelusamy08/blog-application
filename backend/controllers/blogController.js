@@ -51,14 +51,14 @@ exports.getAllBlogs = async (req, res, next) => {
     const { category, search, author, featured, status, mine } = req.query;
     const filter = {};
 
-    if (mine === "true" && req.user) {
-      filter.$and = filter.$and || [];
-      filter.$and.push({
-        $or: [
-          { "author.userId": req.user.id },
-          { "author.name": req.user.name }
-        ]
-      });
+    if (mine === "true") {
+      if (!req.user) {
+        return res.status(401).json({
+          success: false,
+          message: "Authentication required to access your personal blogs."
+        });
+      }
+      filter["author.userId"] = req.user.id;
       if (status && ["Published", "Draft"].includes(status)) {
         filter.status = status;
       }
@@ -109,6 +109,70 @@ exports.getAllBlogs = async (req, res, next) => {
       success: true,
       count: posts.length,
       data: posts.map((post) => post.toJSON())
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * @route   GET /api/blogs/my
+ * @route   GET /api/dashboard
+ * @desc    Retrieve only the authenticated user's blogs & dashboard metrics
+ * @access  Private (JWT Required)
+ */
+exports.getMyBlogs = async (req, res, next) => {
+  try {
+    const { category, search, status } = req.query;
+    const filter = { "author.userId": req.user.id };
+
+    if (status && ["Published", "Draft"].includes(status)) {
+      filter.status = status;
+    }
+
+    if (category && category.toLowerCase() !== "all") {
+      filter.category = new RegExp(`^${escapeRegex(category.trim())}$`, "i");
+    }
+
+    if (search && search.trim()) {
+      const regex = new RegExp(escapeRegex(search.trim()), "i");
+      filter.$or = [
+        { title: regex },
+        { excerpt: regex },
+        { category: regex },
+        { tags: regex }
+      ];
+    }
+
+    const posts = await Blog.find(filter).sort({ createdAt: -1 });
+    const serialized = posts.map((post) => post.toJSON());
+
+    const stats = serialized.reduce(
+      (acc, post) => {
+        acc.totalPosts += 1;
+        if (post.status === "Draft") acc.draftCount += 1;
+        else acc.publishedCount += 1;
+        acc.totalViews += post.views || 0;
+        acc.totalLikes += post.likes || 0;
+        acc.totalComments += Array.isArray(post.comments) ? post.comments.length : 0;
+        return acc;
+      },
+      {
+        totalPosts: 0,
+        publishedCount: 0,
+        draftCount: 0,
+        totalViews: 0,
+        totalLikes: 0,
+        totalComments: 0
+      }
+    );
+
+    return res.status(200).json({
+      success: true,
+      user: req.user,
+      stats,
+      count: serialized.length,
+      data: serialized
     });
   } catch (err) {
     next(err);

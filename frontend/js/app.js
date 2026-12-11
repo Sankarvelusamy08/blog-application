@@ -482,24 +482,76 @@ function setupNavbar() {
     }
   }
 
+function performLogout(message = "Session ended. Redirecting...") {
+  if (window.BlogAPI) BlogAPI.auth.logout();
+  Storage.setUser(null);
+  showToast(message, "info");
+  setTimeout(() => {
+    window.location.href = "login.html";
+  }, 550);
+}
+
+async function requireAuthenticatedSession() {
+  const cachedUser = Storage.getUser();
+  const token = window.BlogAPI ? BlogAPI.getToken() : null;
+
+  if (!cachedUser || !token) {
+    if (window.BlogAPI) BlogAPI.auth.logout();
+    Storage.setUser(null);
+    window.location.href = "login.html";
+    return null;
+  }
+
+  if (window.BlogAPI) {
+    try {
+      const res = await BlogAPI.auth.getMe();
+      if (res.success && res.user) {
+        Storage.setUser(res.user);
+        return res.user;
+      }
+      if (!res.offline && (res.status === 401 || res.status === 403)) {
+        BlogAPI.auth.logout();
+        Storage.setUser(null);
+        showToast("Session expired. Please sign in again.", "error");
+        setTimeout(() => {
+          window.location.href = "login.html";
+        }, 650);
+        return null;
+      }
+    } catch (_err) {
+      // Allow offline fallback when server is unreachable
+    }
+  }
+
+  return cachedUser;
+}
+
   if (navAuthContainer) {
     if (user) {
+      const safeAvatar = sanitizeUrl(
+        user.avatar,
+        "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80"
+      );
       navAuthContainer.innerHTML = `
         <div class="user-menu-wrapper">
           <button class="user-avatar-btn" id="userMenuToggle" aria-label="User Account Menu">
-            <img src="${user.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80'}" alt="${user.name}" class="avatar-img" />
-            <span class="avatar-name">${user.name.split(" ")[0]}</span>
+            <img src="${escapeHtml(safeAvatar)}" alt="${escapeHtml(user.name)}" class="avatar-img" />
+            <span class="avatar-name">${escapeHtml(user.name.split(" ")[0])}</span>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
           </button>
           <div class="user-dropdown" id="userDropdown">
             <div style="padding: 0.6rem 0.85rem 0.5rem;">
-              <strong style="font-size: 0.925rem; display: block; color: var(--text-main);">${user.name}</strong>
-              <span style="font-size: 0.8rem; color: var(--text-dim);">${user.email}</span>
+              <strong style="font-size: 0.925rem; display: block; color: var(--text-main);">${escapeHtml(user.name)}</strong>
+              <span style="font-size: 0.8rem; color: var(--text-dim);">${escapeHtml(user.email)}</span>
             </div>
             <div class="dropdown-divider"></div>
             <a href="dashboard.html" class="dropdown-item">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
               <span>Analytics Dashboard</span>
+            </a>
+            <a href="dashboard.html#profileSection" class="dropdown-item">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+              <span>Author Profile</span>
             </a>
             <a href="create-blog.html" class="dropdown-item">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
@@ -527,12 +579,7 @@ function setupNavbar() {
 
       const logoutBtn = document.getElementById("logoutBtn");
       if (logoutBtn) {
-        logoutBtn.addEventListener("click", () => {
-          if (window.BlogAPI) BlogAPI.auth.logout();
-          Storage.setUser(null);
-          showToast("Session ended. Redirecting...", "info");
-          setTimeout(() => window.location.href = "login.html", 600);
-        });
+        logoutBtn.addEventListener("click", () => performLogout());
       }
     } else {
       navAuthContainer.innerHTML = `
@@ -934,37 +981,152 @@ window.handleLikeClick = async function (postId) {
 // ==========================================
 // 8. Dashboard Page Controller (dashboard.html)
 // ==========================================
-function initDashboardPage() {
-  const user = Storage.getUser();
-  if (!user) {
-    window.location.href = "login.html";
-    return;
+async function initDashboardPage() {
+  const authGate = document.getElementById("dashboardAuthGate");
+  const dashboardContent = document.getElementById("dashboardContent");
+
+  let user = await requireAuthenticatedSession();
+  if (!user) return;
+
+  if (authGate) authGate.style.display = "none";
+  if (dashboardContent) dashboardContent.style.display = "block";
+
+  function renderProfileCard(activeUser) {
+    const greetingEl = document.getElementById("dashUserGreeting");
+    if (greetingEl) {
+      greetingEl.textContent = `Welcome back, ${activeUser.name.split(" ")[0]} 👋`;
+    }
+
+    const avatarImg = document.getElementById("profileAvatarImg");
+    const nameEl = document.getElementById("profileName");
+    const roleEl = document.getElementById("profileRoleBadge");
+    const emailEl = document.getElementById("profileEmail");
+    const bioEl = document.getElementById("profileBio");
+
+    if (avatarImg) {
+      avatarImg.src = sanitizeUrl(
+        activeUser.avatar,
+        "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=200&q=80"
+      );
+      avatarImg.alt = activeUser.name;
+    }
+    if (nameEl) nameEl.textContent = activeUser.name;
+    if (roleEl) roleEl.textContent = activeUser.role || "Software Engineer";
+    if (emailEl) emailEl.textContent = activeUser.email;
+    if (bioEl) bioEl.textContent = activeUser.bio || "Writing technical deep-dives on BlogSpace.";
   }
 
-  const greetingEl = document.getElementById("dashUserGreeting");
-  if (greetingEl) {
-    greetingEl.textContent = `Welcome back, ${user.name.split(" ")[0]} 👋`;
+  renderProfileCard(user);
+
+  const dashLogoutBtn = document.getElementById("dashLogoutBtn");
+  if (dashLogoutBtn && !dashLogoutBtn.dataset.bound) {
+    dashLogoutBtn.dataset.bound = "true";
+    dashLogoutBtn.addEventListener("click", () => performLogout());
+  }
+
+  // Profile Edit Modal
+  const editProfileModal = document.getElementById("editProfileModal");
+  const openEditProfileBtn = document.getElementById("openEditProfileBtn");
+  const closeEditProfileBtn = document.getElementById("closeEditProfileBtn");
+  const cancelEditProfileBtn = document.getElementById("cancelEditProfileBtn");
+  const editProfileForm = document.getElementById("editProfileForm");
+
+  function openProfileModal() {
+    if (!editProfileModal) return;
+    document.getElementById("editProfileName").value = user.name || "";
+    document.getElementById("editProfileRole").value = user.role || "";
+    document.getElementById("editProfileAvatar").value = user.avatar || "";
+    document.getElementById("editProfileBio").value = user.bio || "";
+    editProfileModal.classList.add("open");
+    editProfileModal.setAttribute("aria-hidden", "false");
+  }
+
+  function closeProfileModal() {
+    if (!editProfileModal) return;
+    editProfileModal.classList.remove("open");
+    editProfileModal.setAttribute("aria-hidden", "true");
+  }
+
+  if (openEditProfileBtn && !openEditProfileBtn.dataset.bound) {
+    openEditProfileBtn.dataset.bound = "true";
+    openEditProfileBtn.addEventListener("click", openProfileModal);
+  }
+  if (closeEditProfileBtn && !closeEditProfileBtn.dataset.bound) {
+    closeEditProfileBtn.dataset.bound = "true";
+    closeEditProfileBtn.addEventListener("click", closeProfileModal);
+  }
+  if (cancelEditProfileBtn && !cancelEditProfileBtn.dataset.bound) {
+    cancelEditProfileBtn.dataset.bound = "true";
+    cancelEditProfileBtn.addEventListener("click", closeProfileModal);
+  }
+  if (editProfileModal && !editProfileModal.dataset.bound) {
+    editProfileModal.dataset.bound = "true";
+    editProfileModal.addEventListener("click", (e) => {
+      if (e.target === editProfileModal) closeProfileModal();
+    });
+  }
+
+  if (editProfileForm && !editProfileForm.dataset.bound) {
+    editProfileForm.dataset.bound = "true";
+    editProfileForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const saveBtn = document.getElementById("saveProfileBtn");
+      const origText = saveBtn ? saveBtn.textContent : "Save Profile";
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = "Saving...";
+      }
+
+      const payload = {
+        name: document.getElementById("editProfileName").value.trim(),
+        role: document.getElementById("editProfileRole").value.trim(),
+        avatar: document.getElementById("editProfileAvatar").value.trim(),
+        bio: document.getElementById("editProfileBio").value.trim()
+      };
+
+      if (window.BlogAPI) {
+        const res = await BlogAPI.auth.updateProfile(payload);
+        if (res.success && res.user) {
+          user = res.user;
+          Storage.setUser(user);
+          renderProfileCard(user);
+          setupNavbar();
+          closeProfileModal();
+          showToast("Profile updated successfully!", "success");
+          fetchUserDashboardBlogs();
+        } else {
+          showToast(res.message || "Could not update profile.", "error");
+        }
+      }
+
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = origText;
+      }
+    });
   }
 
   const dashSearchInput = document.getElementById("dashSearchInput");
   const dashCategoryFilter = document.getElementById("dashCategoryFilter");
   let allUserPosts = [];
 
-  function renderMetricsAndTable(posts) {
+  function renderMetricsAndTable(posts, serverStats = null) {
+    // Strictly filter to only the logged-in user's own blogs
     const userPosts = posts.filter(
-      (p) =>
-        (p.author?.userId && user.id && p.author.userId === user.id) ||
-        (p.author?.name && p.author.name === user.name)
+      (p) => p.author?.userId && user.id && p.author.userId === user.id
     );
     allUserPosts = userPosts;
 
-    const totalPostsCount = userPosts.length;
-    const totalViewsCount = userPosts.reduce((acc, curr) => acc + (curr.views || 0), 0);
-    const totalLikesCount = userPosts.reduce((acc, curr) => acc + (curr.likes || 0), 0);
-    const totalCommentsCount = userPosts.reduce(
-      (acc, curr) => acc + (curr.comments ? curr.comments.length : 0),
-      0
-    );
+    const totalPostsCount = serverStats ? serverStats.totalPosts : userPosts.length;
+    const totalViewsCount = serverStats
+      ? serverStats.totalViews
+      : userPosts.reduce((acc, curr) => acc + (curr.views || 0), 0);
+    const totalLikesCount = serverStats
+      ? serverStats.totalLikes
+      : userPosts.reduce((acc, curr) => acc + (curr.likes || 0), 0);
+    const totalCommentsCount = serverStats
+      ? serverStats.totalComments
+      : userPosts.reduce((acc, curr) => acc + (curr.comments ? curr.comments.length : 0), 0);
 
     const statTotalPosts = document.getElementById("statTotalPosts");
     const statTotalViews = document.getElementById("statTotalViews");
@@ -1067,32 +1229,41 @@ function initDashboardPage() {
     }
   }
 
-  if (dashSearchInput) {
+  if (dashSearchInput && !dashSearchInput.dataset.bound) {
+    dashSearchInput.dataset.bound = "true";
     dashSearchInput.addEventListener("input", () => renderTableRows(allUserPosts));
   }
-  if (dashCategoryFilter) {
+  if (dashCategoryFilter && !dashCategoryFilter.dataset.bound) {
+    dashCategoryFilter.dataset.bound = "true";
     dashCategoryFilter.addEventListener("change", () => renderTableRows(allUserPosts));
   }
 
-  // Live fetch from MongoDB REST API (includes Published and Draft stories owned by user)
-  if (window.BlogAPI) {
-    BlogAPI.blogs
-      .getAll({ mine: true })
-      .then((res) => {
-        if (res.success && Array.isArray(res.data)) {
-          renderMetricsAndTable(res.data);
-        } else if (res.offline) {
+  function fetchUserDashboardBlogs() {
+    if (window.BlogAPI) {
+      BlogAPI.blogs
+        .getMine()
+        .then((res) => {
+          if (res.success && Array.isArray(res.data)) {
+            renderMetricsAndTable(res.data, res.stats || null);
+          } else if (res.status === 401) {
+            BlogAPI.auth.logout();
+            Storage.setUser(null);
+            window.location.href = "login.html";
+          } else if (res.offline) {
+            renderMetricsAndTable(Storage.getPosts());
+          } else {
+            showToast(res.message || "Could not fetch your stories.", "error");
+          }
+        })
+        .catch(() => {
           renderMetricsAndTable(Storage.getPosts());
-        } else {
-          showToast(res.message || "Could not fetch your stories.", "error");
-        }
-      })
-      .catch(() => {
-        renderMetricsAndTable(Storage.getPosts());
-      });
-  } else {
-    renderMetricsAndTable(Storage.getPosts());
+        });
+    } else {
+      renderMetricsAndTable(Storage.getPosts());
+    }
   }
+
+  fetchUserDashboardBlogs();
 }
 
 window.handleDeletePost = async function (postId) {
@@ -1122,13 +1293,9 @@ window.handleDeletePost = async function (postId) {
 // ==========================================
 // 9. Create & Edit Blog Controller (create-blog.html)
 // ==========================================
-function initCreateBlogPage() {
-  const user = Storage.getUser();
-  if (!user) {
-    showToast("Please sign in to publish or edit stories", "error");
-    setTimeout(() => (window.location.href = "login.html"), 1000);
-    return;
-  }
+async function initCreateBlogPage() {
+  const user = await requireAuthenticatedSession();
+  if (!user) return;
 
   const params = new URLSearchParams(window.location.search);
   const editId = params.get("edit");
@@ -1221,8 +1388,7 @@ function initCreateBlogPage() {
           if (res.success && res.data) {
             const post = res.data;
             const isOwner =
-              (post.author?.userId && user.id && post.author.userId === user.id) ||
-              (post.author?.name && post.author.name === user.name);
+              Boolean(post.author?.userId && user.id && post.author.userId === user.id);
             if (!isOwner) {
               showToast("You are not authorized to edit this story.", "error");
               setTimeout(() => (window.location.href = "dashboard.html"), 1000);
@@ -1571,9 +1737,12 @@ function initPostDetailPage() {
 
     const currentUser = Storage.getUser();
     const isOwner =
-      currentUser &&
-      ((post.author?.userId && currentUser.id && post.author.userId === currentUser.id) ||
-        (post.author?.name && post.author.name === currentUser.name));
+      Boolean(
+        currentUser &&
+          post.author?.userId &&
+          currentUser.id &&
+          post.author.userId === currentUser.id
+      );
 
     const formattedBody = renderMarkdown(post.content);
     const coverImg = sanitizeUrl(

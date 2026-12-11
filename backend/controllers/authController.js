@@ -1,5 +1,6 @@
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
+const Blog = require("../models/Blog");
 const { JWT_SECRET, JWT_EXPIRES_IN } = require("../config/config");
 
 // Helper to sign JWT token
@@ -157,6 +158,76 @@ exports.getMe = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       user: req.user
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * @route   PUT /api/auth/me
+ * @desc    Update logged-in user profile in MongoDB & sync author attribution
+ * @access  Private
+ */
+exports.updateMe = async (req, res, next) => {
+  try {
+    const { name, role, bio, avatar } = req.body;
+
+    if (name !== undefined && (!name.trim() || name.trim().length < 2)) {
+      return res.status(400).json({
+        success: false,
+        message: "Name must be at least 2 characters long."
+      });
+    }
+
+    const user = await User.findById(req.user.id);
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: "User account not found."
+      });
+    }
+
+    if (name !== undefined) user.name = name.trim();
+    if (role !== undefined) user.role = role.trim() || user.role;
+    if (bio !== undefined) user.bio = bio.trim();
+    if (avatar !== undefined && avatar.trim()) user.avatar = avatar.trim();
+
+    await user.save();
+    const updatedUser = user.toJSON();
+
+    // Keep author metadata synchronized across the user's blog posts
+    await Blog.updateMany(
+      { "author.userId": user._id },
+      {
+        $set: {
+          "author.name": updatedUser.name,
+          "author.role": updatedUser.role,
+          "author.avatar": updatedUser.avatar
+        }
+      }
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Profile updated successfully.",
+      user: updatedUser
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * @route   POST /api/auth/logout
+ * @desc    Confirm user logout for stateless JWT session
+ * @access  Private
+ */
+exports.logout = async (_req, res, next) => {
+  try {
+    return res.status(200).json({
+      success: true,
+      message: "Logged out successfully."
     });
   } catch (err) {
     next(err);

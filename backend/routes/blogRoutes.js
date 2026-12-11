@@ -3,6 +3,9 @@ const router = express.Router();
 const blogController = require("../controllers/blogController");
 const { optionalAuth, protect } = require("../middleware/authMiddleware");
 
+// Protected Dashboard Blog Route (must come before /:id)
+router.get("/my", protect, blogController.getMyBlogs);
+
 // Blog API Routes
 router.get("/", optionalAuth, blogController.getAllBlogs);
 router.get("/:id", optionalAuth, blogController.getBlogById);

@@ -133,10 +133,49 @@
         return await BlogAPI.request("/auth/me", { method: "GET" });
       },
 
+      // PUT /api/auth/me
+      async updateProfile(profileData) {
+        const res = await BlogAPI.request("/auth/me", {
+          method: "PUT",
+          body: JSON.stringify(profileData)
+        });
+        if (res.success && res.user) {
+          localStorage.setItem("blogspace_currentUser_v2", JSON.stringify(res.user));
+        }
+        return res;
+      },
+
       // Client Logout
-      logout() {
+      async logout() {
+        const token = BlogAPI.getToken();
+        if (token) {
+          BlogAPI.request("/auth/logout", { method: "POST" }).catch(() => {});
+        }
         BlogAPI.removeToken();
         localStorage.removeItem("blogspace_currentUser_v2");
+      }
+    },
+
+    /**
+     * Private Dashboard Endpoints
+     */
+    dashboard: {
+      // GET /api/dashboard
+      async getOverview(filters = {}) {
+        const queryParams = new URLSearchParams();
+        if (filters.category && filters.category !== "All") {
+          queryParams.append("category", filters.category);
+        }
+        if (filters.search) {
+          queryParams.append("search", filters.search);
+        }
+        if (filters.status) {
+          queryParams.append("status", filters.status);
+        }
+        const qs = queryParams.toString();
+        return await BlogAPI.request(`/dashboard${qs ? `?${qs}` : ""}`, {
+          method: "GET"
+        });
       }
     },
 
@@ -169,6 +208,24 @@
         const qs = queryParams.toString();
         const endpoint = `/blogs${qs ? `?${qs}` : ""}`;
         return await BlogAPI.request(endpoint, { method: "GET" });
+      },
+
+      // GET /api/blogs/my (Authenticated User's Blogs Only)
+      async getMine(filters = {}) {
+        const queryParams = new URLSearchParams();
+        if (filters.category && filters.category !== "All") {
+          queryParams.append("category", filters.category);
+        }
+        if (filters.search) {
+          queryParams.append("search", filters.search);
+        }
+        if (filters.status) {
+          queryParams.append("status", filters.status);
+        }
+        const qs = queryParams.toString();
+        return await BlogAPI.request(`/blogs/my${qs ? `?${qs}` : ""}`, {
+          method: "GET"
+        });
       },
 
       // GET /api/blogs/:id

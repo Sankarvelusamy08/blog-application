@@ -6,6 +6,8 @@ const { connectDatabase, getDatabaseStatus } = require("./config/database");
 const { seedDatabase } = require("./storage/seed");
 const authRoutes = require("./routes/authRoutes");
 const blogRoutes = require("./routes/blogRoutes");
+const blogController = require("./controllers/blogController");
+const { protect } = require("./middleware/authMiddleware");
 const { notFoundHandler, errorHandler } = require("./middleware/errorHandler");
 
 const app = express();
@@ -110,6 +112,7 @@ async function ensureDatabaseReady(_req, _res, next) {
 
 app.use("/api/auth", ensureDatabaseReady, authRoutes);
 app.use("/api/blogs", ensureDatabaseReady, blogRoutes);
+app.get("/api/dashboard", ensureDatabaseReady, protect, blogController.getMyBlogs);
 
 // ==========================================
 // 4. Fallback Handling
